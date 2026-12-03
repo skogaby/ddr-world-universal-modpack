@@ -15,7 +15,7 @@
 //! `agcs::Sequence::finish(this, nextSceneId_1INDEXED)`, and nothing in the
 //! end-of-session tail checks whether the session ended legitimately. The
 //! trigger arms a one-shot scene redirect `30 → 32` (0-indexed), then calls
-//! `finish(active_child, 30₁ᵢₙdₑₓ)` — the 0-idx **29 loader**, the only loader
+//! `finish(active_child, <game id of scene 29>)` — the **29 loader**, the only loader
 //! that loads the `scene_result` BM2D package TOTAL RESULTS dereferences
 //! without a null check. Resulting chain: 29 loader → (redirect) 32 TOTAL
 //! RESULTS → 33 loader → 34 `EAmExitRootSequence` (credit expire + logout
@@ -29,16 +29,18 @@
 //!   only because the shutter is open on entry.
 //!
 //! The redirect relies on scene_manager's `advance_to_scene` m_currentID
-//! repair: without it, the tail after TOTAL RESULTS would run
-//! `getNextID(0x1F) = 0x20` (the stage-bump Wait sequence back to song select)
-//! instead of the logout — hence the `redirect_repair_available()` enable
+//! repair: without it, the tail after TOTAL RESULTS would run `getNextID`
+//! from the stale RESULTS_DETAIL id (→ the stage-bump Wait sequence back to
+//! song select) instead of the logout — hence the `redirect_repair_available()` enable
 //! gate.
 //!
 //! ## Indexing convention (load-bearing)
 //!
-//! `finish` takes a **1-indexed** scene id; `scene_manager`, `types::scenes`,
-//! and every log line are **0-indexed**. The only 1-indexed constant is
-//! `POST_SONG_LOADER_1IDX = 30` (= 0-idx 29).
+//! `finish` takes the running build's **1-indexed** scene id; `scene_manager`,
+//! `types::scenes`, and every log line are **0-indexed canonical** ids. The
+//! trigger converts `scene::STAGE_RESULT` (the 29 post-song loader) with
+//! `scene_manager::game_scene_id_1idx` (30 on 20260721–20261027, 29 on
+//! 20261124).
 //!
 //! Quick Logout itself writes no taint and no game state. Tainted sides'
 //! logout saves are handled by the logout-save sanitiser in
@@ -74,9 +76,9 @@ const TREE_FLAGS_DEAD_MASK: u32 = 0x24;
 /// Side-entered byte inside PlayerWork (non-zero once the side has joined).
 const PLAYER_WORK_ENTERED_OFFSET: usize = 0x4;
 
-/// The value passed to `sequence_finish` — **1-indexed** scene 30 = the
-/// 0-indexed 29 post-song LoadingSequence (loads `scene_result`).
-const POST_SONG_LOADER_1IDX: i32 = 30;
+/// The `finish` target: the post-song LoadingSequence (loads
+/// `scene_result`), converted to the build's 1-indexed id at trigger time.
+const POST_SONG_LOADER: i32 = scene::STAGE_RESULT;
 
 /// Diagnostic threshold: scene 34 exiting faster than this suggests the
 /// logout save was no-oped (assumption A1 failure mode).
@@ -274,7 +276,7 @@ fn entered_sides() -> Option<[bool; 2]> {
 
 /// The trigger. Four gates (FIRED latch, session gate, live transition
 /// sequence, live child), then: arm the one-shot 30→32 redirect and
-/// `finish(child, 30₁ᵢₙdₑₓ)`. `finish` is synchronous — our scene hook runs
+/// `finish(child, <game id of scene 29>)`. `finish` is synchronous — our scene hook runs
 /// re-entrantly during the call (verified deadlock-free: the input manager
 /// dispatches callbacks outside its lock) — so NO lock may be held across it.
 fn try_trigger(trigger_side: usize) {
@@ -297,6 +299,13 @@ fn try_trigger(trigger_side: usize) {
     if finish_addr.is_null() {
         return;
     }
+    let Some(post_song_loader_1idx) = scene_manager::game_scene_id_1idx(POST_SONG_LOADER) else {
+        log_warn!(
+            "QuickLogout: the post-song loader (scene {}) does not exist on this build -- trigger ignored",
+            POST_SONG_LOADER
+        );
+        return;
+    };
 
     // Gate 3: a live TransitionSequence.
     let Some(ts) = scene_manager::current_transition_sequence() else {
@@ -358,11 +367,11 @@ fn try_trigger(trigger_side: usize) {
     // becomes 32 (TOTAL RESULTS). 0-indexed, like all scene_manager ids.
     scene_manager::add_redirect_once(scene::RESULTS_DETAIL, scene::FINAL_RESULTS);
 
-    // finish(child, 30₁ᵢₙdₑₓ) — 1-INDEXED: this is the 0-idx 29 post-song
+    // finish(child, game id) — 1-INDEXED raw id of the scene-29 post-song
     // loader, whose unconditional load mask makes `scene_result` resident for
     // TOTAL RESULTS. Synchronous; frees nothing (the reaper runs next frame).
     let finish: SequenceFinishFn = unsafe { std::mem::transmute(finish_addr) };
-    unsafe { finish(child, POST_SONG_LOADER_1IDX) };
+    unsafe { finish(child, post_song_loader_1idx) };
 }
 
 /// Scene callback: tail diagnostics while FIRED + latch reset at song select.

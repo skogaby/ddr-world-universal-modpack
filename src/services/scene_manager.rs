@@ -14,10 +14,19 @@
 //!
 //! ## Scene ids
 //!
-//! The game passes 1-indexed ids in RDX; this service subtracts 1 and every
-//! public API here (callbacks, redirects, [`current_scene`]) is 0-indexed. The
-//! one 1-indexed exception elsewhere in the crate is `agcs::Sequence::finish`
-//! (`sequence_finish`).
+//! The game passes 1-indexed ids in RDX, numbered by ITS build's
+//! `createNextSequence` switch — which Konami renumbers when scenes come and
+//! go (20261124 removed canonical 26/48/50, so its GAMEPLAY is raw 27). Every
+//! public API here (callbacks, redirects, [`current_scene`]) speaks 0-indexed
+//! **canonical** ids (`types::scenes`): the detour converts raw → canonical
+//! with the `SceneLayout` derived by `SignatureStore::derive_scene_layout`,
+//! looks redirects up in canonical space, and converts the (redirected)
+//! target back to raw for the original call and the `m_currentID` repair.
+//! A redirect into a scene this build lacks is dropped with a WARN. An
+//! underived layout falls back to identity (one WARN — correct only on the
+//! 20260721–20261027 numbering). The one raw-id consumer elsewhere in the
+//! crate is `agcs::Sequence::finish` (`sequence_finish`, 1-indexed) — use
+//! [`game_scene_id_1idx`].
 //!
 //! ## Callbacks
 //!
@@ -52,9 +61,19 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 use std::sync::{Arc, Mutex};
 
+use crate::core::scene_layout::{self, SceneLayout};
 use crate::core::signatures::SignatureStore;
 use crate::types::scenes::get_scene_name;
 use crate::{log_info, log_warn};
+
+const _: () = assert!(crate::types::scenes::UNMAPPED_BASE == scene_layout::UNMAPPED_BASE);
+
+/// The running build's canonical ↔ raw scene map (set once in [`init`]).
+static LAYOUT: std::sync::OnceLock<SceneLayout> = std::sync::OnceLock::new();
+
+fn layout() -> &'static SceneLayout {
+    LAYOUT.get_or_init(SceneLayout::identity)
+}
 
 pub type SceneChangeCallback = Box<dyn Fn(i32, i32) + Send + Sync>;
 
@@ -118,12 +137,17 @@ static mut SCENE_HOOK: Option<GenericDetour<CreateNextSequenceFn>> = None;
 static mut ADVANCE_TO_SCENE_HOOK: Option<GenericDetour<AdvanceToSceneFn>> = None;
 
 thread_local! {
+    /// The RAW (0-indexed, build-numbered) id a redirect sent the transition
+    /// to, for the `advance_to_scene` `m_currentID` repair.
     static REDIRECTED_SCENE_ID: Cell<Option<i32>> = const { Cell::new(None) };
 }
 
 unsafe extern "C" fn scene_hook(this: *mut u8, scene_id_1indexed: i32) -> *mut u8 {
-    let original_scene_id = scene_id_1indexed - 1;
+    let layout = layout();
+    let original_raw = scene_id_1indexed - 1;
+    let original_scene_id = layout.canonical_of(original_raw);
     let mut scene_id = original_scene_id;
+    let mut raw = original_raw;
 
     // Snapshot the TransitionSequence pointer so consumers
     // (QuickRestartOrFailMod) can initiate transitions of their own.
@@ -133,13 +157,25 @@ unsafe extern "C" fn scene_hook(this: *mut u8, scene_id_1indexed: i32) -> *mut u
         let mut mgr = SCENE_MANAGER.lock().unwrap();
 
         if let Some(&redirect) = mgr.redirects.get(&scene_id) {
-            log_info!(
-                "SceneManager: redirecting scene {} -> {}",
-                scene_id,
-                redirect
-            );
             let from = scene_id;
-            scene_id = redirect;
+            match layout.raw_of(redirect) {
+                Some(target_raw) => {
+                    log_info!(
+                        "SceneManager: redirecting scene {} -> {}",
+                        scene_id,
+                        redirect
+                    );
+                    scene_id = redirect;
+                    raw = target_raw;
+                }
+                None => log_warn!(
+                    "SceneManager: redirect {} -> {} dropped -- scene {} ({}) does not exist on this build",
+                    from,
+                    redirect,
+                    redirect,
+                    get_scene_name(redirect)
+                ),
+            }
             if mgr.one_shot_redirects.remove(&from) {
                 mgr.redirects.remove(&from);
                 log_info!(
@@ -186,13 +222,13 @@ unsafe extern "C" fn scene_hook(this: *mut u8, scene_id_1indexed: i32) -> *mut u
     }
 
     // Signal to the outer advance_to_scene_hook that a redirect occurred.
-    if scene_id != original_scene_id {
-        REDIRECTED_SCENE_ID.with(|cell| cell.set(Some(scene_id)));
+    if raw != original_raw {
+        REDIRECTED_SCENE_ID.with(|cell| cell.set(Some(raw)));
     }
 
-    // Call original with potentially redirected scene ID.
+    // Call original with the (potentially redirected) RAW 1-indexed id.
     if let Some(ref hook) = SCENE_HOOK {
-        hook.call(this, scene_id + 1)
+        hook.call(this, raw + 1)
     } else {
         std::ptr::null_mut()
     }
@@ -214,11 +250,12 @@ unsafe extern "C" fn advance_to_scene_hook(this: *mut u8, scene_id_1indexed: i32
         hook.call(this, scene_id_1indexed);
     }
 
-    // If scene_hook redirected, fix m_currentID to match the actual scene.
+    // If scene_hook redirected, fix m_currentID (a RAW 1-indexed id) to
+    // match the actual scene.
     let redirected = REDIRECTED_SCENE_ID.with(|cell| cell.take());
-    if let Some(scene_id) = redirected {
+    if let Some(raw) = redirected {
         let m_current_id = this.add(0x68) as *mut i32;
-        let correct_value = scene_id + 1;
+        let correct_value = raw + 1;
         log_info!(
             "SceneManager: fixing m_currentID after redirect: {} -> {}",
             *m_current_id,
@@ -229,6 +266,26 @@ unsafe extern "C" fn advance_to_scene_hook(this: *mut u8, scene_id_1indexed: i32
 }
 
 pub fn init(signatures: &SignatureStore) -> bool {
+    match signatures.scene_layout() {
+        Some(derived) => {
+            let _ = LAYOUT.set(derived.clone());
+            if derived.is_identity() {
+                log_info!("SceneManager: game scene ids are canonical on this build");
+            } else {
+                log_info!(
+                    "SceneManager: translating game scene ids -- {}",
+                    derived.describe()
+                );
+            }
+        }
+        None => {
+            let _ = LAYOUT.set(SceneLayout::identity());
+            log_warn!(
+                "SceneManager: scene layout underived -- passing the game's scene ids through as canonical (correct only on the 20260721-20261027 numbering)"
+            );
+        }
+    }
+
     let addr = match signatures.get_address("scene_transition") {
         Some(a) => a,
         None => {
@@ -298,6 +355,18 @@ pub fn current_scene_name() -> String {
     } else {
         "UNKNOWN".into()
     }
+}
+
+/// The running build's **1-indexed** id for canonical `scene` — the value
+/// `agcs::Sequence::finish` takes — or `None` when this build has no such
+/// scene (callers must then take their fallback path).
+pub fn game_scene_id_1idx(scene: i32) -> Option<i32> {
+    layout().raw_of(scene).map(|raw| raw + 1)
+}
+
+/// Whether canonical `scene` exists on the running build.
+pub fn scene_exists(scene: i32) -> bool {
+    layout().raw_of(scene).is_some()
 }
 
 /// Returns the most-recent `TransitionSequence*` captured by the

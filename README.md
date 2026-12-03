@@ -224,7 +224,7 @@ In fullscreen the size must be one your display supports (otherwise the game sta
 | **Music Wheel Song Length** | Shows each song's real play length (M:SS) next to the BPM at song select. |
 | **Movie Size Customization** | The web-portal VIDEO SIZE setting (fullscreen/on/off), in-game. |
 | **WebUI Options** | Web-portal cosmetics in-game with live previews, plus weight/calorie profile settings. |
-| **Split SSQ Auto-Discovery** | Finds split chart files (`<song>_N.ssq`) on disk instead of trusting the game's hardcoded per-version list — newer chart data loads correctly on older game builds. |
+| **Split SSQ Auto-Discovery** | Finds split chart files (`<song>_N.ssq`) on disk instead of trusting the game's hardcoded per-version list — newer chart data loads correctly on older game builds. Game builds from 2026-10-27 on find those files themselves, so there the mod stands down and shows as off. |
 | **Note Types Expansion** | New note types for custom charts — ITG-style **mines** are fully supported. |
 | **StepMania Packs** | Plays StepMania packs from `stepmania/Songs/` as native songs once `ddr_world_hook_prep.exe` has indexed them: a STEPMANIA folder/series (the Filter menu and sort work inside the folder), mines and scroll gimmicks, auto-sync through the per-song judgement offset, score submission always suppressed, marathon-length charts (five-digit combo counter). See above. |
 | **Series Expansion** | Custom VERSION filter categories for custom song packs (config-driven). Always on while StepMania Packs is enabled, whatever this mod's own toggle says. |

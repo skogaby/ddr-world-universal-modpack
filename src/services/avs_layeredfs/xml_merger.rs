@@ -186,14 +186,24 @@ pub fn load_bytes_from_avs_path(path: &str) -> Option<Vec<u8>> {
 /// Uses trampoline functions to bypass our hooks and avoid recursion.
 /// Binary kbin format is decoded natively (no AVS property API needed).
 pub fn load_xml_from_avs_path(path: &str) -> Option<String> {
-    let buf = match load_bytes_from_avs_path(path) {
-        Some(b) => b,
+    match load_bytes_from_avs_path(path) {
+        Some(buf) => decode_xml_bytes(path, buf),
         None => {
             log_warn!("LayeredFS: load_xml: read failed for {}", path);
-            return None;
+            None
         }
-    };
+    }
+}
 
+/// [`load_xml_from_avs_path`] for a file the game only probes for — e.g.
+/// `afp/afplist.xml` inside a texture-only IFS (the `*_lang_*` packages
+/// carry no `afp/` at all): an unreadable file is normal, so it is not
+/// logged. A file that reads but does not decode still WARNs.
+pub fn load_xml_from_avs_path_if_present(path: &str) -> Option<String> {
+    decode_xml_bytes(path, load_bytes_from_avs_path(path)?)
+}
+
+fn decode_xml_bytes(path: &str, buf: Vec<u8>) -> Option<String> {
     if buf.first() == Some(&0xA0) {
         // Binary kbin format — decode natively
         match super::kbin::reader::decode_to_string(&buf) {

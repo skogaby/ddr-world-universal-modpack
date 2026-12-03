@@ -1092,9 +1092,10 @@ pub(super) fn on_input_event(event: &InputEvent) {
 /// latch are song-scoped; a fresh GAMEPLAY entry queues the row-derived
 /// resolution and arms the Step-3 driver (which retries the resolution
 /// once the actor tree exists and fires the one-shot silent-start
-/// adjust). Scene 25/26 entries refresh the bind-time pre-shift.
+/// adjust). SONG SELECT entries and the song-select → stage hand-off
+/// refresh the bind-time pre-shift.
 pub(super) fn on_scene_change(prev: i32, next: i32) {
-    super::on_scene_for_pre_shift(next);
+    super::on_scene_for_pre_shift(prev, next);
     if next == scene::SONG_SELECT {
         super::driver::on_select_entry();
     } else if prev == scene::SONG_SELECT {

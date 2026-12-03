@@ -21,6 +21,7 @@ DDR World's scene/screen management is handled by the `sequence::TransitionSeque
 - Scene IDs passed in `RDX` are **1-indexed** (range 1–58)
 - The function internally subtracts 1 for the switch table (0-indexed range 0–57)
 - Unknown/out-of-range IDs (>57 after subtraction) jump to a default handler
+- The case count is build-dependent (58 on 20250805/20260224, 59 on 20260721–20261027, 56 on 20261124), and so is the numbering: the crate translates the game's ids to one canonical numbering — see `docs/ddr_world_scene_ids.md` and `src/core/scene_layout.rs`
 
 ### Transition Chains
 

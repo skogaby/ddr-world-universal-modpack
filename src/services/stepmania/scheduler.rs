@@ -405,8 +405,9 @@ fn on_frame() {
     }
 }
 
-/// Leaving the wheel: a decide (→ 26) keeps the speculative bank — it is
-/// about to be requested for real; any other exit cancels the bank.
+/// Leaving the wheel: a decide (the song-select → stage hand-off,
+/// `scene::is_stage_entry`) keeps the speculative bank — it is about to be
+/// requested for real; any other exit cancels the bank.
 fn on_scene_change(prev: i32, next: i32) {
     let Ok(mut d) = DWELL.lock() else {
         return;
@@ -422,7 +423,7 @@ fn on_scene_change(prev: i32, next: i32) {
     let Some(b) = basename else {
         return;
     };
-    if next != scene::SONG_TO_STAGE_INTERSTITIAL && speculated {
+    if !scene::is_stage_entry(prev, next) && speculated {
         cancel_speculative(&b);
     }
 }

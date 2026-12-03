@@ -15,6 +15,8 @@
 > pass that consumes this function), `ssq_format.md` (chunk layout, chart codes),
 > `binary_modpack_research.md` §10 (a third party's hex-edit of the same function
 > on 20250805).
+>
+> **20261027 and later builds replace the table with a disk probe — §11.**
 
 ## 1. Overview
 
@@ -381,3 +383,109 @@ missing" as fail-open (stock/patched behaviour continues) rather than required.
 * No other function references the two format strings or the code table
   (Ghidra xrefs: `"%s%s_%c.ssq"` ← builder only; `"data/mdb_apx/ssq/"` ← builder
   ×2). The split-file knowledge lives nowhere else in `gamemdx.dll`.
+
+## 11. 20261027+ — the table is gone: Konami's own disk probe
+
+> Investigated 2026-12-02 in Ghidra on `gamemdx_20260915.dll`,
+> `gamemdx_20261027.dll`, `gamemdx_20261124.dll`, plus byte scans of every
+> build in the modules dir. Summary also in `gamemdx_20261027_update_diff.md`
+> §2.1. Every address below is tagged with its build.
+
+### 11.1 What changed
+
+The 2026-10-27 update deleted the hardcoded table walker (last seen at
+`0x1801B3C70` on 20260915) and replaced it with a builder that **discovers
+split files on disk**. 20261124 carries the identical function (byte-for-byte
+the same shape; only displacements differ). Same ABI, same four callers, same
+call-site shape (`LEA RCX,[out]; LEA RDX/MOV RDX,basename; MOV R8D,d; CALL;`
+then the FileManager register).
+
+| | 20260915 (table) | 20261027 | 20261124 |
+|---|---|---|---|
+| builder entry | `0x1801B3C70` | `0x1801B4590` (`0x2D9` bytes) | `0x1801B52A0` (`0x2D9` bytes) |
+| `"data/mdb_apx/ssq/"` / `"%s%s_%c.ssq"` / `"%s%s.ssq"` | `0x180381B68` / `…1CB0` / `…1CC0` | `0x180381BB8` / `…1BD0` / `…1BE0` | `0x180381B58` / `…1B70` / `…1B80` |
+| cache `std::map` head / init guard | — | `DAT_180CF44B0` / `DAT_181238488` | `DAT_180D121A0` / `DAT_181256178` |
+| map init / `atexit` dtor / find | — | `0x1801B6610` / `0x1802D75F0` / `0x1801B6B00` | `0x1801B72B0` / `0x1802D7090` / `0x1801B76A0` |
+| `snprintf`-style writer `(buf, 0x100, fmt, …)` | — | `0x180248190` | `0x18024FDB0` |
+| `avs_fs_lstat` IAT slot (libavs-win64 ordinal 100) | — | `0x1802D88A0` | `0x1802D8978` |
+| call site — `CheckStepDataActor::onInit` (boot pass) | `0x180032AB8` | `0x180032468` | `0x180031C08` |
+| call site — `DancePlaySequence::onSetup` | `0x180058155` | `0x180057C14` | `0x1800577F4` |
+| call site — `MatchingDancePlaySequence::onSetup` | `0x180061EAB` | `0x180061ADB` | `0x18006169B` |
+| call site — `PlayerCourseWork::prepare` | `0x1801DF818` | `0x1801E0BB8` | `0x1801E1398` |
+
+### 11.2 Decision algorithm (both new builds)
+
+```c
+void build_ssq_path(char out[0x100] /*RCX*/, const char *basename /*RDX*/, int d /*R8D*/) {
+    static std::map<std::string, uint8_t> cache;     // magic static: guard bit, init, atexit dtor
+    std::string b = basename ? basename : "";        // NULL tolerated (old builder would fault)
+    uint8_t bits;
+    auto it = cache.find(b);                          // exact, case-sensitive key
+    if (it == cache.end()) {
+        bits = 0;
+        for (int i = 0; i < 5; i++) {                 // probe _1 .. _5
+            snprintf(tmp, 0x100, "%s%s_%c.ssq", "data/mdb_apx/ssq/", b.c_str(), '1' + i);
+            if (avs_fs_lstat(tmp, &st))               // returns 1 = exists, 0 = not (AL tested)
+                bits |= 1 << i;
+        }
+        cache.emplace(b, bits);                       // latched for the process lifetime
+    } else bits = it->second;                         // node + 0x40
+    if (0 <= d && d < 5)
+        for (int n = d; n >= 0; n--)                  // highest present N ≤ d+1
+            if (bits & (1 << n)) { snprintf(out, 0x100, "%s%s_%c.ssq", "data/mdb_apx/ssq/", b.c_str(), '1' + n); return; }
+    snprintf(out, 0x100, "%s%s.ssq", "data/mdb_apx/ssq/", b.c_str());
+}
+```
+
+* **The rule is §6.1's Rule C** (file-name only), which equals Rule A on the
+  whole installed data set — so on these builds the stock game reproduces
+  what `split-ssq-auto-discovery` did. The one theoretical difference: a `_N`
+  file that exists but lacks the level-`d` chart is still named (Rule A
+  would skip it).
+* **The probe is LayeredFS-visible.** `avs_fs_lstat` is the export our
+  `avs_layeredfs::file_hooks` detours, so mod-folder `_N` files and anything a
+  registered `mod_paths` resolver serves (the StepMania provider answers
+  `mdb_apx/ssq/<b>_N.ssq` for injected songs) are found. Verified return
+  convention in libavs (`XCnbrep7000063`): `1` on success, `0` on failure /
+  NULL args — not `0`/`-1`.
+* **The cache is private and never invalidated.** Every xref to the map head
+  is the builder, its own `std::map` helpers (`0x1801B66B0…0x1801B92F0` on
+  20261027) and the `atexit` dtor — no other game code reads it. The first
+  call per basename latches its five presence bits; a `_N` file that becomes
+  visible later is not seen until restart. No lock: all four callers run on
+  the game thread.
+* **Boot cost.** The first call per distinct basename costs five
+  `avs_fs_lstat` calls, i.e. ~5 × songs probes through the LayeredFS lstat
+  hook during the boot pass (unless `fast_bootup` skips that pass).
+* `d ∉ 0..5` now yields the unsplit path (the old builder had no range check).
+* `"%s%s_%c.ssq"` now has TWO code xrefs (probe + pick), so §7.2's "exactly
+  one `LEA R8`" derivation does not carry over.
+
+### 11.3 How the DLL hooks it
+
+* **Signature `build_ssq_path_v2`** (`signatures.rs`) = the entry: the
+  seven-register push prologue, `MOV ESI,R8D` / `MOV RDI,RDX` / `MOV [RSP+x],RCX`,
+  the map's magic-static guard (`TEST AL,1; JNZ; OR EAX,1; …; CALL init; LEA
+  RCX,[dtor]; CALL atexit; NOP`) and `LEA RDX,[""]; TEST RDI,RDI; CMOVNZ
+  RDX,RDI`; frame sizes and displacements wildcarded. One hit on 20261027 /
+  20261124, none on 20250805 … 20260915 (where `build_ssq_path` hits — the two
+  are disjoint, so the sweep's `_vN` stem rule covers each build's miss).
+* **`derive_build_ssq_path_v2`** gates identity inside a `0x400` window from
+  the entry: exactly one probe loop (`LEA EAX,[RBX+0x31]` … `LEA R9` →
+  `"data/mdb_apx/ssq/"`, `LEA R8` → `"%s%s_%c.ssq"` (string bytes checked) …
+  `CALL [lstat]; TEST AL,AL` … `bits |= 1 << i` … `CMP EBX,5`, at entry
+  `+0x16D` on both builds) and exactly one descending pick loop (entry
+  `+0x220`). Failure un-resolves the AOB.
+* **`services::ssq_path`** detours whichever shape resolved (identical ABI,
+  same `build_ssq_path_hook`) and records it as `BuilderKind::{StaticTable,
+  DiskProbe}`. The resolver chain is unchanged: StepMania (10) answers for
+  injected basenames, then `split-ssq-auto-discovery` (20), then the
+  original. An answered call never reaches the original, so injected
+  basenames are never probed or cached by the game.
+* **`split-ssq-auto-discovery`** stands down on `DiskProbe` (one INFO, no
+  scan, no registration, `is_active() == false`); on `StaticTable` builds it
+  is unchanged.
+* **StepMania** keeps its priority-10 resolver on both shapes: the game's
+  probe WOULD find its `_N` files through LayeredFS, but answering ourselves
+  keeps the choice on the index's Rule A (the files `fast_bootup`'s
+  pre-flight checks) and independent of the game's latch.

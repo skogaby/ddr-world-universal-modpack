@@ -32,6 +32,7 @@ pub mod msvc;
 pub mod platform;
 pub mod profiling;
 pub mod scanner;
+pub mod scene_layout;
 pub mod signatures;
 pub mod sm;
 pub mod song_limit_sites;

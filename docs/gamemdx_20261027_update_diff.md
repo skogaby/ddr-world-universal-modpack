@@ -158,6 +158,11 @@ Consequences for the DLL on 20261027:
   referenced from `0x1b4590` only) and the `std::map` static at
   `DAT_180cf44b0` / guard `DAT_181238488`. Signature, prologue and the
   `(out, basename, d)` ABI are unchanged, so the existing detour type fits.
+- **Resolved (2026-12-02):** signature `build_ssq_path_v2` (entry AOB +
+  `derive_build_ssq_path_v2` identity gate) — `services::ssq_path` detours it
+  with the same resolver chain, StepMania keeps its resolver,
+  `split_ssq_auto_discovery` stands down. Full RE incl. 20261124:
+  `split_ssq_research.md` §11.
 
 ### 2.2 Timing re-publish moved from scene 26 to scene 4 — the "`***:*:*:C` cabinets" fix
 

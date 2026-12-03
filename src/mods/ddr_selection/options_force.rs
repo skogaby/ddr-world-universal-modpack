@@ -39,6 +39,14 @@ use crate::{log_info, log_warn};
 
 use super::options_force_logic::{self as logic, Action, Values, COUNT, FIELDS};
 
+// The pure module's scene literals must be the canonical ones (26 is absent
+// on 20261124+; the window still covers 27/28 there).
+const _: () = assert!(
+    logic::WINDOW[0] == crate::types::scenes::scene::SONG_TO_STAGE_INTERSTITIAL
+        && logic::WINDOW[1] == crate::types::scenes::scene::STAGE_INDICATOR
+        && logic::WINDOW[2] == crate::types::scenes::scene::GAMEPLAY
+);
+
 /// The verified field offsets ([`FIELDS`] order).
 static OFFSETS: OnceLock<[usize; COUNT]> = OnceLock::new();
 

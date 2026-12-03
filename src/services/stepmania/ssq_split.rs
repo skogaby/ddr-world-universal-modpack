@@ -8,7 +8,15 @@
 //! holds, and `SongEntry::split_file_for(d)` applies Rule A over it (the
 //! highest `N ≤ d + 1` holding level `d`) → `Choice::Split(N)`, else `Base`.
 //! Non-injected basenames → `None` so the chain continues (split-ssq
-//! auto-discovery, then the game's own table).
+//! auto-discovery, then the game's own builder).
+//!
+//! Needed on both builder shapes. On ≤ 20260915 the game's static table
+//! never lists an injected song. On 20261027+ the game's own disk probe
+//! would see our `_N` files (its `avs_fs_lstat` runs through LayeredFS →
+//! `providers.rs`), but it picks by file name alone and latches the result
+//! per basename for the process lifetime; answering here keeps the choice
+//! on the index's Rule A — the same files `fast_bootup`'s pre-flight
+//! verifies — and the original never sees an injected basename.
 //!
 //! Panic-free: a map lookup and an array walk. One INFO per injected split
 //! song the first time the game asks about it (cap 32).

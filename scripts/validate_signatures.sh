@@ -50,7 +50,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 CORE="$REPO_ROOT/src/core"
-for f in scanner.rs signatures.rs profiling.rs song_limit_sites.rs; do
+for f in scanner.rs scene_layout.rs signatures.rs profiling.rs song_limit_sites.rs; do
   [[ -r "$CORE/$f" ]] || die "missing $CORE/$f"
 done
 
@@ -92,6 +92,8 @@ pub mod core {
     pub mod profiling;
     #[path = "$CORE/scanner.rs"]
     pub mod scanner;
+    #[path = "$CORE/scene_layout.rs"]
+    pub mod scene_layout;
     #[path = "$CORE/signatures.rs"]
     pub mod signatures;
     #[path = "$CORE/song_limit_sites.rs"]

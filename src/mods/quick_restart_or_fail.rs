@@ -44,10 +44,11 @@
 //!      own `onMessage` (vt+0x18), verified by reading state 7 back.
 //!      Any other state (transitional, READY panel, banner mid-close) ⇒
 //!      natural-death fallback.
-//!   2. `finish(DPS, target_1idx)` — restart target `0x1C` (0-idx 27 stage
-//!      loader, `getNextID → 0x1D` fresh gameplay; packages already
-//!      resident), fail target `0x19` (0-idx 24 select loader, `getNextID →
-//!      0x1A` song select). The loader ticks, waits the sub-second shutter
+//!   2. `finish(DPS, target)` — restart target scene 27 (the stage
+//!      loader, `getNextID` → fresh gameplay; packages already resident),
+//!      fail target scene 24 (the select loader, `getNextID` → song
+//!      select); canonical ids converted to the build's 1-indexed ids by
+//!      `scene_manager::game_scene_id_1idx`. The loader ticks, waits the sub-second shutter
 //!      drain (7→8→0), applies its masks, passes the (cabinet-confirmed
 //!      already-true) background exit gate, and finishes into the target the
 //!      natural way. The fresh DPS explicitly supports an idle shutter — it
@@ -92,7 +93,7 @@
 //!   - **Fail (3)**: fast path only. The `0x100c` dismiss works from the
 //!     covering/revealing panel states (4/5) exactly as from the mid-song
 //!     park (the handler only checks `active kind == 3`), so the fast
-//!     `finish(DPS, 0x19)` exit to song select is available for the whole
+//!     `finish(DPS, scene 24)` exit to song select is available for the whole
 //!     READY window. Any gate refusal ⇒ the gesture is IGNORED (never the
 //!     fallback), and the quick-fail taint is only set on success.
 //!   - **Restart (1)**: ignored — the song hasn't started, so a restart is
@@ -381,14 +382,14 @@ static GPA_LAYOUT: std::sync::OnceLock<GamePlayActorLayout> = std::sync::OnceLoc
 /// skip-results predicate; anything outside means a decode went wrong.
 const MAX_SANE_STAGE: i32 = 9;
 
-/// **1-indexed** `finish` targets (the ONLY 1-indexed scene ids in this
-/// module; everything else is 0-indexed). Restart: 0x1C = the 0-idx 27
-/// stage `LoadingSequence` (`getNextID → 0x1D` fresh gameplay). Fail:
-/// 0x19 = the 0-idx 24 select `LoadingSequence` (`getNextID → 0x1A` song
-/// select). Only safe AFTER the stage shutter is idle/dismissed — see the
-/// module doc.
-const STAGE_LOADER_1IDX: i32 = 0x1C;
-const SELECT_LOADER_1IDX: i32 = 0x19;
+/// Canonical `finish` targets, converted to the running build's 1-indexed
+/// ids at trigger time (`scene_manager::game_scene_id_1idx`; e.g. 0x1C /
+/// 0x19 on 20260721–20261027, 0x1B / 0x19 on 20261124). Restart: the stage
+/// `LoadingSequence` (`getNextID` → fresh gameplay). Fail: the select
+/// `LoadingSequence` (`getNextID` → song select). Only safe AFTER the stage
+/// shutter is idle/dismissed — see the module doc.
+const RESTART_FINISH_TARGET: i32 = scene::STAGE_INDICATOR;
+const FAIL_FINISH_TARGET: i32 = scene::CAUTION_TO_SONG_INTERSTITIAL;
 
 // ── ShutterActor (services::shutter owns the layout / protocol) ──
 /// Actor tree-flags offset and the composite "dead or dying" mask (a child
@@ -1091,11 +1092,18 @@ fn log_unblock(u: shutter::Unblock) {
 ///
 /// `finish` is synchronous and re-enters our scene hook during the call, so
 /// NO lock may be held here (score_guard calls completed before this).
-fn try_fast_finish(target_1idx: i32, label: &str) -> bool {
+fn try_fast_finish(target: i32, label: &str) -> bool {
     let finish_addr = SEQUENCE_FINISH.load(Ordering::Acquire);
     if finish_addr.is_null() || !shutter::global_available() {
         return false;
     }
+    let Some(target_1idx) = scene_manager::game_scene_id_1idx(target) else {
+        log_warn!(
+            "QuickRestartOrFail: scene {} does not exist on this build -- {label} falling back",
+            target
+        );
+        return false;
+    };
 
     let Some(ts) = scene_manager::current_transition_sequence() else {
         log_warn!("QuickRestartOrFail: no TransitionSequence captured -- {label} falling back");
@@ -1141,8 +1149,9 @@ fn try_fast_finish(target_1idx: i32, label: &str) -> bool {
     }
 
     log_info!(
-        "QuickRestartOrFail: {} -- finish({}₁ᵢₙdₑₓ) with {} GamePlayActor(s)",
+        "QuickRestartOrFail: {} -- finish(scene {} = game {}₁ᵢₙdₑₓ) with {} GamePlayActor(s)",
         label,
+        target,
         target_1idx,
         actor_count
     );
@@ -1152,7 +1161,7 @@ fn try_fast_finish(target_1idx: i32, label: &str) -> bool {
     // reach its destination; a limbo (it happened twice: the parked-6
     // shutter in 2026-08, the label-less drain stall in 2026-08-31)
     // self-diagnoses with one gate sample + WARN instead of a mute hang.
-    start_finish_watchdog(target_1idx);
+    start_finish_watchdog(target);
     true
 }
 
@@ -1166,22 +1175,22 @@ fn try_fast_finish(target_1idx: i32, label: &str) -> bool {
 /// watchdog supersedes an older one.
 static WATCHDOG_GEN: AtomicUsize = AtomicUsize::new(0);
 
-fn start_finish_watchdog(target_1idx: i32) {
+fn start_finish_watchdog(target: i32) {
     if !widget_renderer::frame_dispatch_available() {
         return;
     }
     let gen = WATCHDOG_GEN.fetch_add(1, Ordering::AcqRel) + 1;
-    watchdog_tick(gen, Instant::now(), target_1idx);
+    watchdog_tick(gen, Instant::now(), target);
 }
 
-fn watchdog_tick(gen: usize, started: Instant, target_1idx: i32) {
+fn watchdog_tick(gen: usize, started: Instant, target: i32) {
     widget_renderer::run_on_render_thread(move || {
         if WATCHDOG_GEN.load(Ordering::Acquire) != gen {
             return;
         }
         let scene = scene_manager::current_scene();
-        let arrived = match target_1idx {
-            STAGE_LOADER_1IDX => scene == scene::GAMEPLAY && dps_step().is_some(),
+        let arrived = match target {
+            RESTART_FINISH_TARGET => scene == scene::GAMEPLAY && dps_step().is_some(),
             _ => scene == scene::SONG_SELECT,
         };
         if arrived {
@@ -1200,7 +1209,7 @@ fn watchdog_tick(gen: usize, started: Instant, target_1idx: i32) {
             );
             return;
         }
-        watchdog_tick(gen, started, target_1idx);
+        watchdog_tick(gen, started, target);
     });
 }
 
@@ -1407,7 +1416,7 @@ fn trigger_fail(presser_side: usize) {
     if dps_pre_song() {
         if !is_course() && session_continues_after_results_skip() {
             arm_record_virginise();
-            if try_fast_finish(SELECT_LOADER_1IDX, "quick-fail (pre-song fast)") {
+            if try_fast_finish(FAIL_FINISH_TARGET, "quick-fail (pre-song fast)") {
                 score_guard::set_quick_fail();
                 log_info!(
                     "QuickRestartOrFail: quick-fail (pre-song fast) skips results -- stale-record reset armed for the next song select"
@@ -1451,11 +1460,11 @@ fn trigger_fail(presser_side: usize) {
     if !is_course() && session_continues_after_results_skip() {
         arm_record_virginise();
 
-        // Fast path: dismiss the parked stage shutter, then finish(DPS, 0x19)
-        // straight into the 0-idx 24 song-select loader. No fade, no FAILED
-        // banner, no results screen; getNextID(0x19) = 0x1A lands on song
-        // select with no redirect needed.
-        if try_fast_finish(SELECT_LOADER_1IDX, "quick-fail (fast)") {
+        // Fast path: dismiss the parked stage shutter, then finish(DPS)
+        // straight into the scene-24 song-select loader. No fade, no FAILED
+        // banner, no results screen; its getNextID lands on song select with
+        // no redirect needed.
+        if try_fast_finish(FAIL_FINISH_TARGET, "quick-fail (fast)") {
             log_info!(
                 "QuickRestartOrFail: quick-fail (fast) skips results -- stale-record reset armed for the next song select"
             );
@@ -1577,13 +1586,13 @@ fn trigger_restart() {
         song_reset::ResetOutcome::Refused | song_reset::ResetOutcome::Unsupported => {}
     }
 
-    // Fast path: dismiss the parked stage shutter, then finish(DPS, 0x1C)
-    // into the 0-idx 27 stage loader; getNextID(0x1C) = 0x1D builds a fresh
+    // Fast path: dismiss the parked stage shutter, then finish(DPS) into
+    // the scene-27 stage loader; its getNextID builds a fresh
     // DancePlaySequence — same song from the top, stage counter untouched,
     // no fade, no banner, no READY panel (the fresh DPS accepts the idle
     // shutter). No predicate needed: the shipped 29→28 redirect has skipped
     // results with identical semantics since 2026-05.
-    if try_fast_finish(STAGE_LOADER_1IDX, "quick-restart (fast)") {
+    if try_fast_finish(RESTART_FINISH_TARGET, "quick-restart (fast)") {
         // Drive the fresh DPS to an instant start (skip the ~5 s "READY?"
         // ready-dwell) + log the init-phase breakdown.
         start_restart_init_sampler();

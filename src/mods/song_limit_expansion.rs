@@ -685,6 +685,7 @@ fn write_sites(sites: &[PatchSite], expanded: bool) {
             (site.addr as *mut u32).write_unaligned(value);
             memory::restore_protection(site.addr as *const u8, 4, old);
         }
+        sites::note_own_write(site.addr as *const u8, value);
     }
 }
 

@@ -4,19 +4,31 @@
 //! `void build_ssq_path(char out[0x100], const char* basename, int d)` is
 //! the game's single chooser between `data/mdb_apx/ssq/<b>.ssq` and
 //! `<b>_<N>.ssq` (`N` = 1..5 = Beginner..Challenge; a `_N` file holds both
-//! styles of that level). Its body is a hardcoded per-build song table
-//! (RE: `docs/split_ssq_research.md`). Every game consumer — the boot
-//! analysis pass (`CheckStepDataActor`, ~7200 synchronous calls), normal /
-//! matching play, course preload — goes through this one function, so one
-//! detour covers them all.
+//! styles of that level). Every game consumer — the boot analysis pass
+//! (`CheckStepDataActor`, ~7200 synchronous calls), normal / matching play,
+//! course preload — goes through this one function, so one detour covers
+//! them all. Two shapes exist (RE: `docs/split_ssq_research.md`), one
+//! signature each, same ABI, same callers — whichever resolved is detoured
+//! ([`BuilderKind`]):
+//!
+//! | build | signature | how the ORIGINAL decides |
+//! |---|---|---|
+//! | ≤ 20260915 | `build_ssq_path` | hardcoded per-build split-song table (§1–§10) |
+//! | 20261027+ | `build_ssq_path_v2` | first call per basename probes `<b>_1..5.ssq` via `avs_fs_lstat` (so LayeredFS / the StepMania provider see it), caches the bits for the process lifetime, names the highest present `N ≤ d+1` (§11) |
 //!
 //! ## Consumers (ascending priority; first `Some` wins)
 //!
 //! | priority | consumer | answers for |
 //! |---|---|---|
 //! | 10 | `services::stepmania::ssq_split` | injected basenames, from the index's split table |
-//! | 20 | `split-ssq-auto-discovery` | every other basename, from its Rule-A disk index (passthrough while disabled) |
-//! | — | the ORIGINAL (stock table) | when no resolver answers |
+//! | 20 | `split-ssq-auto-discovery` | every other basename, from its Rule-A disk index (passthrough while disabled; never registers on a disk-probe build — the original already does it) |
+//! | — | the ORIGINAL | when no resolver answers |
+//!
+//! An answered call never reaches the original, so on a disk-probe build an
+//! injected basename costs no probes, never sits in the game's
+//! process-lifetime cache, and gets the index's Rule-A answer (the one
+//! `fast_bootup`'s pre-flight checks) rather than the original's
+//! file-name-only rule.
 //!
 //! The detour is installed on the first `register` (never uninstalled —
 //! one detour per target); a consumer that wants to stand down returns
@@ -30,21 +42,24 @@
 //! consumer asks for it (`set_divergence_oracle`), each answered call also
 //! runs the original into a scratch buffer and logs one INFO per distinct
 //! `(basename, d)` whose answer differs (cap 64 per session) — the
-//! split-discovery mod's oracle, unchanged in substance.
+//! split-discovery mod's oracle, unchanged in substance (only ever turned on
+//! on a static-table build).
 //!
 //! `Choice` and `format_path` stay in the split-discovery mod's pure
 //! `resolver.rs` (its host harness mounts that file alone) and are
-//! re-exported here; the chain ordering itself is `ssq_path_logic.rs`.
+//! re-exported here; the chain ordering and [`BuilderKind`] are
+//! `ssq_path_logic.rs`.
 
 use std::collections::HashSet;
 use std::ptr::{addr_of, addr_of_mut};
-use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 
 use retour::GenericDetour;
 
 use crate::core::hooks;
 use crate::core::signatures::SignatureStore;
+pub use crate::services::ssq_path_logic::BuilderKind;
 use crate::services::ssq_path_logic::Chain;
 use crate::{log_info, log_warn};
 
@@ -62,6 +77,11 @@ type BuildSsqPathFn = unsafe extern "C" fn(*mut u8, *const u8, i32);
 pub const OUT_CAP: usize = 0x100;
 
 static TARGET: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+/// [`BuilderKind`] of `TARGET` (`KIND_*`), written once by `init`.
+static KIND: AtomicU8 = AtomicU8::new(KIND_UNKNOWN);
+const KIND_UNKNOWN: u8 = 0;
+const KIND_STATIC_TABLE: u8 = 1;
+const KIND_DISK_PROBE: u8 = 2;
 /// Serialises registration (chain rebuild + one-time install).
 static REGISTER: Mutex<()> = Mutex::new(());
 /// Written once under `REGISTER`, then only read by the detour.
@@ -77,20 +97,48 @@ static DIVERGENCE_SEEN: Mutex<Option<HashSet<(Vec<u8>, u8)>>> = Mutex::new(None)
 static DIVERGENCE_COUNT: AtomicUsize = AtomicUsize::new(0);
 const DIVERGENCE_CAP: usize = 64;
 
-/// Record the builder's address. Installs nothing.
+/// Record the builder's address and shape. Installs nothing.
 pub fn init(signatures: &SignatureStore) -> bool {
-    match signatures.get_address("build_ssq_path") {
-        Some(addr) => {
-            TARGET.store(addr as *mut u8, Ordering::Release);
-            true
-        }
-        None => false,
-    }
+    let table = signatures.get_address("build_ssq_path");
+    let probe = signatures.get_address("build_ssq_path_v2");
+    let Some(kind) = BuilderKind::from_resolved(table.is_some(), probe.is_some()) else {
+        return false;
+    };
+    let (addr, code) = match kind {
+        BuilderKind::StaticTable => (table, KIND_STATIC_TABLE),
+        BuilderKind::DiskProbe => (probe, KIND_DISK_PROBE),
+    };
+    let Some(addr) = addr else {
+        return false;
+    };
+    KIND.store(code, Ordering::Release);
+    TARGET.store(addr as *mut u8, Ordering::Release);
+    log_info!(
+        "SsqPath: game path builder = {} (+0x{:X})",
+        kind.label(),
+        (addr as usize).wrapping_sub(signatures.module_base() as usize)
+    );
+    true
 }
 
 /// Whether the builder resolved (consumers may register).
 pub fn is_available() -> bool {
     !TARGET.load(Ordering::Acquire).is_null()
+}
+
+/// The resolved builder's shape (`None` while unresolved).
+pub fn builder_kind() -> Option<BuilderKind> {
+    match KIND.load(Ordering::Acquire) {
+        KIND_STATIC_TABLE => Some(BuilderKind::StaticTable),
+        KIND_DISK_PROBE => Some(BuilderKind::DiskProbe),
+        _ => None,
+    }
+}
+
+/// Whether the game's own builder already discovers `<b>_N.ssq` on disk
+/// (20261027+), making a disk-index resolver for stock songs redundant.
+pub fn stock_discovers_split_files() -> bool {
+    builder_kind().is_some_and(BuilderKind::discovers_split_files)
 }
 
 /// Whether the detour is live.
@@ -105,7 +153,7 @@ pub fn register(priority: u8, resolver: Resolver) -> bool {
     let target = TARGET.load(Ordering::Acquire);
     if target.is_null() {
         log_warn!(
-            "SsqPath: build_ssq_path unresolved -- resolver (priority {}) not registered",
+            "SsqPath: SSQ path builder unresolved (build_ssq_path / build_ssq_path_v2) -- resolver (priority {}) not registered",
             priority
         );
         return false;
@@ -120,20 +168,22 @@ pub fn register(priority: u8, resolver: Resolver) -> bool {
 
     if !HOOK_INSTALLED.load(Ordering::Acquire) {
         // SAFETY: `target` is the resolved entry of a function with exactly
-        // this ABI (docs/split_ssq_research.md §3); HOOK is written only here,
-        // under REGISTER, before the detour can run.
+        // this ABI on both shapes (docs/split_ssq_research.md §3, §11.2);
+        // HOOK is written only here, under REGISTER, before the detour can run.
         let result = unsafe {
             let original: BuildSsqPathFn = std::mem::transmute(target);
             hooks::install_enabled(addr_of_mut!(HOOK), original, build_ssq_path_hook)
         };
+        let kind = builder_kind().map_or("unknown", BuilderKind::label);
         match result {
             Ok(()) => {
                 HOOK_INSTALLED.store(true, Ordering::Release);
-                log_info!("SsqPath: build_ssq_path detour installed");
+                log_info!("SsqPath: path builder detour installed ({})", kind);
             }
             Err(e) => {
                 log_warn!(
-                    "SsqPath: build_ssq_path detour install failed: {} -- stock path builder in effect",
+                    "SsqPath: path builder detour install failed ({}): {} -- stock path builder in effect",
+                    kind,
                     e
                 );
                 return false;

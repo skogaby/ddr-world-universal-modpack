@@ -341,11 +341,11 @@ fn refresh_pre_shift() {
 }
 
 /// Scene hook for the pre-shift refresh (called from `bounds`'s scene
-/// callback — one scene callback per mod): entries to SONG SELECT and to
-/// the stage-loading interstitial (the last boundary before the bank
-/// create consumes the mapping).
-pub(crate) fn on_scene_for_pre_shift(next: i32) {
-    if next == scene::SONG_SELECT || next == scene::SONG_TO_STAGE_INTERSTITIAL {
+/// callback — one scene callback per mod): entries to SONG SELECT and the
+/// song-select → stage hand-off (`scene::is_stage_entry` — the last
+/// boundary before the bank create consumes the mapping).
+pub(crate) fn on_scene_for_pre_shift(prev: i32, next: i32) {
+    if next == scene::SONG_SELECT || scene::is_stage_entry(prev, next) {
         refresh_pre_shift();
     }
 }

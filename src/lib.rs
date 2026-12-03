@@ -280,12 +280,14 @@ fn init() {
     }
     profiling::tick("movie_policy");
 
-    // 3a. SSQ path-builder service — owner of the `build_ssq_path` detour
-    // (installed lazily by the first consumer: the StepMania loader at mod
-    // init, split-ssq-auto-discovery at enable). Records the address only.
+    // 3a. SSQ path-builder service — owner of the detour on the game's SSQ
+    // path builder (`build_ssq_path` ≤ 20260915 / `build_ssq_path_v2`
+    // 20261027+; installed lazily by the first consumer: the StepMania
+    // loader at mod init, split-ssq-auto-discovery at enable). Records the
+    // address only.
     if !services::ssq_path::init(&signatures) {
         log_warn!(
-            "SsqPath service unavailable -- split-chart resolution stays on the game's own table"
+            "SsqPath service unavailable -- split-chart resolution stays on the game's own builder"
         );
     }
     profiling::tick("ssq_path");

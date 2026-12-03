@@ -690,7 +690,7 @@ fn log_committed_snapshot_once() {
 
 fn on_scene_event(prev: i32, next: i32) {
     let sink = ProductionSink;
-    if next == scene::SONG_TO_STAGE_INTERSTITIAL {
+    if scene::is_stage_entry(prev, next) {
         let desired = [desired_percent(0), desired_percent(1)];
         let training_arm = training_arm_requested();
         // Skip the raw game-memory reads entirely when both sides desire

@@ -319,7 +319,9 @@ pub fn parse_afplist(norm_path: &str, path_to_open: &str) {
         return;
     }
 
-    let xml = match xml_merger::load_xml_from_avs_path(path_to_open) {
+    // Texture-only packages (the `*_lang_*` IFSes) have no afplist at all;
+    // the game's probe for one failing is not worth a WARN.
+    let xml = match xml_merger::load_xml_from_avs_path_if_present(path_to_open) {
         Some(x) => x,
         None => return,
     };

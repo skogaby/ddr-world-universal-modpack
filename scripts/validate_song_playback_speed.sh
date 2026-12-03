@@ -99,7 +99,7 @@ done
 for file in score_guard.rs score_guard_tests.rs; do
   [[ -r "$REPO_ROOT/src/services/$file" ]] || die "module source missing: src/services/$file"
 done
-for file in api.rs registry.rs availability_tests.rs; do
+for file in api.rs registry.rs ordering.rs availability_tests.rs; do
   [[ -r "$REPO_ROOT/src/services/custom_options/$file" ]] || die "module source missing: src/services/custom_options/$file"
 done
 [[ -r "$REPO_ROOT/src/types/scenes.rs" ]] || die "module source missing: src/types/scenes.rs"
@@ -231,6 +231,12 @@ pub fn current_working_set_bytes() -> Option<u64> {
 EOF_MEMORY
 
 cat >"$TMP/src/main.rs" <<EOF
+// registry.rs -> ordering.rs logs through the crate's log_warn! macro.
+#[allow(unused_macros)]
+macro_rules! log_warn { (\$(\$arg:tt)*) => { eprintln!(\$(\$arg)*) }; }
+#[allow(unused_imports)]
+pub(crate) use log_warn;
+
 mod memory;
 
 mod core {
@@ -274,6 +280,8 @@ mod services {
         pub mod api;
         #[path = "$REPO_ROOT/src/services/custom_options/registry.rs"]
         pub(crate) mod registry;
+        #[path = "$REPO_ROOT/src/services/custom_options/ordering.rs"]
+        pub(crate) mod ordering;
         #[cfg(test)]
         #[path = "$REPO_ROOT/src/services/custom_options/availability_tests.rs"]
         mod availability_tests;

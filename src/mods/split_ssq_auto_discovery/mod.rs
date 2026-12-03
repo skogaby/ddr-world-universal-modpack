@@ -46,6 +46,19 @@
 //! oversize basename ⇒ original (service guards). Runtime disable ⇒ the
 //! resolver answers `None` (the detour is never uninstalled — one detour per
 //! target); re-enable rescans.
+//!
+//! ## 20261027+ builds: redundant, stands down
+//!
+//! Konami rewrote the builder (`build_ssq_path_v2`, RE §11): the table is
+//! gone and the first call per basename probes `<b>_1..5.ssq` through
+//! `avs_fs_lstat` — which LayeredFS hooks, so mod-folder files are seen —
+//! then names the highest present `N ≤ d+1`. That is this mod's Rule A
+//! minus the chart-content check, and on stock data the two agree on every
+//! split song (RE §6.1, Rule C ≡ Rule A). So when `ssq_path` reports a
+//! disk-probe builder, `enable()` logs one INFO, scans nothing and
+//! registers nothing; `is_active()` stays false (the registry records the
+//! mod as off — inert on this build, the operator's toggle is kept).
+//! StepMania-injected songs are unaffected: they have their own resolver.
 
 pub mod discovery;
 pub mod resolver;
@@ -65,6 +78,8 @@ pub const PRIORITY: u8 = 20;
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 /// Registered with the service (once per process).
 static REGISTERED: AtomicBool = AtomicBool::new(false);
+/// The disk-probe stand-down INFO was logged (once per process).
+static STAND_DOWN_LOGGED: AtomicBool = AtomicBool::new(false);
 /// The Rule-A index, replaced wholesale at each enable. `None` ⇒ passthrough.
 static INDEX: RwLock<Option<Arc<Index>>> = RwLock::new(None);
 
@@ -148,7 +163,7 @@ impl Mod for SplitSsqAutoDiscoveryMod {
     fn init(&mut self, _ctx: &ModContext) -> bool {
         if !ssq_path::is_available() {
             log_warn!(
-                "SplitSsqAutoDiscovery: ssq_path service unavailable (build_ssq_path unresolved) -- mod not registered"
+                "SplitSsqAutoDiscovery: ssq_path service unavailable (no SSQ path builder signature resolved) -- mod not registered"
             );
             return false;
         }
@@ -156,6 +171,14 @@ impl Mod for SplitSsqAutoDiscoveryMod {
     }
 
     fn enable(&mut self) {
+        if ssq_path::stock_discovers_split_files() {
+            if !STAND_DOWN_LOGGED.swap(true, Ordering::AcqRel) {
+                log_info!(
+                    "SplitSsqAutoDiscovery: this game build's own SSQ path builder already discovers <song>_N.ssq on disk (LayeredFS-visible) -- nothing to do, standing down"
+                );
+            }
+            return;
+        }
         // Index FIRST so the very first builder call (the boot pass, ~7200
         // synchronous calls inside CheckStepDataActor::onInit) is answered
         // from a complete table (design R5).

@@ -12,6 +12,15 @@ pub const VALID_OFFSETS: u32 = 8;
 pub const VALID_OPTION: u32 = 16;
 pub const VALID_RATE: u32 = 32;
 
+/// Canonical scene ids (`types::scenes::scene` — this file stays
+/// `crate::`-free for the host harness; `mod.rs` pins them with `const`
+/// assertions). SONG_TO_STAGE does not exist on 20261124+, where a song
+/// starts with SONG_SELECT → STAGE_INDICATOR.
+pub const SCENE_ATTRACT_DEMO: i32 = 16;
+pub const SCENE_SONG_TO_STAGE: i32 = 26;
+pub const SCENE_STAGE_INDICATOR: i32 = 27;
+pub const SCENE_GAMEPLAY: i32 = 28;
+
 pub const CSV_COLUMNS: &str = "kind,qpc,end_qpc,attempt,scene_epoch,scene,context_valid,id,result,side,name,valid,actor,anchor,frame_tick,judge_mc,stored_mc,sound_ms,input_ms,render_ms,bomb_frames,option_ms,rate_q31,segment,observations,max_gap_qpc,counter0,counter1,counter2,counter3,progress_wall_ms,progress_mc,trace_id,parent_id,thread_id,origin_attempt,origin_scene,origin_known,detail_valid,detail0,detail1,detail2,detail3,detail4,detail5,detail6,detail7";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -308,9 +317,14 @@ impl<const N: usize> Recorder<N> {
             return false;
         };
         if event.kind == Kind::Scene {
-            if matches!(event.scene, 16 | 26)
-                || (event.scene == 27 && state.scene != 26)
-                || (event.scene == 28 && !matches!(state.scene, 26 | 27))
+            // The stage hand-off that opens a song: SONG_TO_STAGE, or a
+            // STAGE_INDICATOR not preceded by it (20261124+ has no 26).
+            let stage_entry = event.scene == SCENE_SONG_TO_STAGE
+                || (event.scene == SCENE_STAGE_INDICATOR && state.scene != SCENE_SONG_TO_STAGE);
+            if stage_entry
+                || event.scene == SCENE_ATTRACT_DEMO
+                || (event.scene == SCENE_GAMEPLAY
+                    && !matches!(state.scene, SCENE_SONG_TO_STAGE | SCENE_STAGE_INDICATOR))
             {
                 state.attempt = state.attempt.saturating_add(1);
             }
@@ -319,8 +333,9 @@ impl<const N: usize> Recorder<N> {
             state.samplers = Default::default();
             state.anchors = [(0, 0); 2];
             state.ready = None;
-            // Following a missed scene, existing attempt attribution stays unknown.
-            if event.scene == 26 {
+            // Following a missed scene, existing attempt attribution stays
+            // unknown until the next song's stage hand-off.
+            if stage_entry {
                 self.context_lost.store(false, Ordering::Relaxed);
             }
         }
@@ -726,6 +741,23 @@ mod tests {
         let stored = queue.drain(&mut out);
         let (full, busy) = queue.drops();
         assert_eq!(stored as u64 + full + busy, 2000);
+    }
+
+    #[test]
+    fn attempts_open_without_the_terminate_scene() {
+        // 20261124+: song select hands straight to the stage loader.
+        let queue = Recorder::<16>::new(1000, 25);
+        for scene in [27, 28, 29, 30, 25, 27, 28] {
+            queue.record(Event {
+                kind: Kind::Scene,
+                scene,
+                ..Event::default()
+            });
+        }
+        let mut out = [Event::default(); 16];
+        assert_eq!(queue.drain(&mut out), 7);
+        assert_eq!([out[0].attempt, out[1].attempt], [1, 1]);
+        assert_eq!([out[5].attempt, out[6].attempt], [2, 2]);
     }
 
     #[test]

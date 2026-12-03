@@ -9,6 +9,7 @@ use crate::core::scanner::{
     decode_call_rel32, decode_rip_relative, find_function_entry, scan_first_call_rel32,
     scan_pattern, scan_pattern_all, scan_patterns_batch, scan_xrefs_to,
 };
+use crate::core::scene_layout::{self, SceneLayout};
 use crate::{log_info, log_warn};
 use std::collections::HashMap;
 
@@ -1776,11 +1777,14 @@ const SIGNATURES: &[SignatureDefinition] = &[
     // non-ALL_MUSIC folder). Custom folders overflow this. We find the allocation
     // to patch the size and the constructor to zero extra bytes.
     // Pattern: MOV ECX,<size>; CALL malloc; MOV [RBP+??],RAX; TEST RAX,RAX; JZ; MOV RCX,RAX; CALL ctor; JMP short
-    // The trailing EB (JMP short) distinguishes this from the 0x400 alloc in the same function.
+    // The trailing EB (JMP short) used to single out this allocation; 20261124
+    // emits a NOP there instead, and the first EB hit is then `new FolderFrame`.
+    // derive_gameplay_obj_addresses re-anchors on the site whose ctor installs
+    // the `sequence::selectmusic::View` vtable, whatever this AOB found.
     SignatureDefinition {
         name: "gameplay_obj_alloc",
         pattern: "B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 89 45 ?? 48 85 C0 74 ?? 48 8B C8 E8 ?? ?? ?? ?? EB",
-        description: "Gameplay sequence object allocation — MOV ECX,<size>; CALL malloc; null check; CALL ctor; JMP. Size imm32 at +1, ctor CALL at +20.",
+        description: "Gameplay sequence object allocation — MOV ECX,<size>; CALL malloc; null check; CALL ctor; JMP. Size imm32 at +1, ctor CALL at +22. Re-anchored by derive_gameplay_obj_addresses (View ctor RTTI gate).",
     },
     // ── Scene transition (advanceToScene) ─────────────────────────────
     // TS::advanceToScene — the vtable-dispatched function that calls
@@ -3157,7 +3161,9 @@ const SIGNATURES: &[SignatureDefinition] = &[
     // inner `48 8B F2 B9 05 ...` fragment repeats ~30× in the body, so the
     // `4C 8B D1` prefix is load-bearing. Exactly one hit on all four builds:
     // 0x18019E8D0 (20250805), 0x1801A1730 (20260224), 0x1801B43F0
-    // (20260721), 0x1801B4090 (20260825). The consumer detours the entry
+    // (20260721), 0x1801B4090 (20260825); also 0x1801B3C70 (20260915).
+    // Misses by design on 20261027+ (table removed — `build_ssq_path_v2`
+    // below). The consumer detours the entry
     // and reads NOTHING at match+N (body size varies 0x3A9..0x70F with the
     // table). Third-party hex-edited 20250805 DLLs rewrite this prologue —
     // a miss there skips the mod cleanly.
@@ -3165,6 +3171,30 @@ const SIGNATURES: &[SignatureDefinition] = &[
         name: "build_ssq_path",
         pattern: "48 89 74 24 08 57 48 83 EC 30 4C 8B D1 48 8D 3D ?? ?? ?? ?? 48 8B F2 B9 05 00 00 00 F3 A6 0F 84",
         description: "SSQ path builder entry (basename + difficulty → data/mdb_apx/ssq/<basename>[_N].ssq via a hardcoded split-song table). Detoured by services::ssq_path (resolver chain: StepMania provider, split-ssq-auto-discovery, stock) (full replacement).",
+    },
+    // The 20261027+ rewrite of the same builder (RE:
+    // `docs/split_ssq_research.md` §11): the song table is gone; the first
+    // call per basename probes `data/mdb_apx/ssq/<b>_1..5.ssq` with
+    // `avs_fs_lstat` (libavs ordinal 100 — LayeredFS-visible), caches the
+    // five presence bits in a function-local `std::map<std::string, u8>`
+    // and names the highest present `_N` with `N ≤ d+1`, else `<b>.ssq`.
+    // Same ABI `(out[0x100], basename, d)`, same four callers. Pattern =
+    // the entry: `PUSH RBP/RSI/RDI/R12..R15; LEA RBP,[RSP-x]; SUB RSP,x;
+    // MOV [RSP+x],-2; MOV [RSP+x],RBX`; stack cookie; `MOV ESI,R8D` (d),
+    // `MOV RDI,RDX` (basename), `MOV [RSP+x],RCX` (out); the map's
+    // magic-static guard (`MOV EAX,[guard]; TEST AL,1; JNZ; OR EAX,1; MOV
+    // [guard],EAX; CALL init; LEA RCX,[dtor]; CALL atexit; NOP`); then
+    // `LEA RDX,[""]; TEST RDI,RDI; CMOVNZ RDX,RDI` (`basename ?: ""`).
+    // Frame sizes and every disp32 wildcarded. Exactly one hit on 20261027
+    // (0x1801B4590) and 20261124 (0x1801B52A0); no hit on 20250805 …
+    // 20260915, where `build_ssq_path` (above) hits instead — the two are
+    // disjoint. `derive_build_ssq_path_v2` identity-gates the body (probe
+    // loop + its two format strings, descending pick) and un-resolves on
+    // any mismatch; the consumer detours the entry and reads nothing else.
+    SignatureDefinition {
+        name: "build_ssq_path_v2",
+        pattern: "40 55 56 57 41 54 41 55 41 56 41 57 48 8D AC 24 ?? ?? ?? ?? 48 81 EC ?? ?? ?? ?? 48 C7 44 24 ?? FE FF FF FF 48 89 9C 24 ?? ?? ?? ?? 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 85 ?? ?? ?? ?? 41 8B F0 48 8B FA 48 89 4C 24 ?? 8B 05 ?? ?? ?? ?? A8 01 75 ?? 83 C8 01 89 05 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 8D 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 90 48 8D 15 ?? ?? ?? ?? 48 85 FF 48 0F 45 D7",
+        description: "20261027+ SSQ path builder entry (basename + difficulty → data/mdb_apx/ssq/<basename>[_N].ssq by probing <basename>_1..5.ssq with avs_fs_lstat, cached per basename). Same ABI as build_ssq_path; detoured by services::ssq_path (full replacement for resolved basenames).",
     },
     // ── Song playback speed: identity-only runtime transaction ────────
     // Byte-level evidence and per-build addresses live in
@@ -3443,6 +3473,19 @@ const SIGNATURES: &[SignatureDefinition] = &[
         pattern: "F3 0F 10 86 ?? ?? 00 00 0F 2F 05 ?? ?? ?? ?? 0F 82 ?? ?? 00 00 48 8B 15 ?? ?? ?? ?? 48 85 D2 74 ?? 0F B7 82 82 00 00 00",
         description: "DancePlaySequence step-5 READY? dwell gate (MOVSS [RSI+0x130]; COMISS [rip 5.0f]; JB) followed by the ShutterActor global load. ddr_selection seeds the DPS timer past the threshold while a legacy intro is armed (A3 had no dwell).",
     },
+    // 20261124+ shape of the same gate: the inline shutter-state test
+    // (`shutter == NULL || state ∈ {0, 4}`) was outlined into a bool helper
+    // (FUN_180033210 on 20261124, shared with SelectMusicSequence), so the
+    // JB is followed by `CALL helper; TEST AL,AL; JZ` instead of the global
+    // load. Same +4 timer disp32 and +11 threshold RIP as the original;
+    // derive_ddr_sel_intro checks the helper's first instruction loads
+    // `shutter_actor_global` and promotes the match to
+    // `ddr_sel_dps_ready_dwell`. Unique on 20261124, absent before.
+    SignatureDefinition {
+        name: "ddr_sel_dps_ready_dwell_v2",
+        pattern: "F3 0F 10 86 ?? ?? 00 00 0F 2F 05 ?? ?? ?? ?? 0F 82 ?? ?? 00 00 E8 ?? ?? ?? ?? 84 C0 0F 84",
+        description: "ddr_sel_dps_ready_dwell with the shutter-state test outlined into a bool helper (CALL at +21; 20261124+). derive_ddr_sel_intro verifies the helper loads shutter_actor_global and promotes this match to ddr_sel_dps_ready_dwell.",
+    },
     // ── DDR SELECTION legacy stage panel (ShutterActor kind-3 host) ─────
     //
     // RE: `.agents/planning/2026-09-22-ddr-selection/research/stage-panel.md`.
@@ -3702,6 +3745,9 @@ pub struct SignatureStore {
     /// for the targets that derivation methods will look up. Allows
     /// O(N×targets×M) work to collapse into O(M).
     xref_cache: HashMap<*const u8, Vec<*const u8>>,
+    /// Canonical ↔ raw scene-id map derived from `createNextSequence`'s
+    /// switch (`derive_scene_layout`); `None` until/unless derived.
+    scene_layout: Option<SceneLayout>,
 }
 
 unsafe impl Send for SignatureStore {}
@@ -3714,6 +3760,7 @@ impl SignatureStore {
             size: game_module.size,
             resolved: HashMap::new(),
             xref_cache: HashMap::new(),
+            scene_layout: None,
         }
     }
 
@@ -3776,6 +3823,7 @@ impl SignatureStore {
         self.find_check_step_data_actor();
         self.derive_ultrafast_boot();
         self.find_scene_transition();
+        self.derive_scene_layout();
         self.find_auto_foot_panel();
         self.find_judge_notes();
         self.find_gameplay_actor_vtable();
@@ -3886,6 +3934,77 @@ impl SignatureStore {
         // Sweep coverage for the song-limit byte patches (the mod scans the
         // same specs itself, earlier than this store exists).
         self.derive_song_limit_sites();
+        // Identity gate of a plain entry AOB (no cross-signature inputs).
+        self.derive_build_ssq_path_v2();
+    }
+
+    /// Identity-gate `build_ssq_path_v2` (the 20261027+ disk-probe SSQ path
+    /// builder — see the signature's comment). The entry AOB pins only the
+    /// prologue, so inside the body (a `0x400` window from the entry; the
+    /// function is `0x2D9` bytes on 20261027 / 20261124) require exactly one
+    /// of each:
+    /// * the probe loop — `LEA EAX,[RBX+0x31]` (`'1' + i`), `LEA R9` →
+    ///   `"data/mdb_apx/ssq/"`, `LEA R8` → `"%s%s_%c.ssq"` (both checked as
+    ///   exact NUL-terminated strings), `MOV EDX,0x100`, the format call,
+    ///   `CALL [avs_fs_lstat]; TEST AL,AL; JZ`, `bits |= 1 << i`, `INC EBX;
+    ///   CMP EBX,5`;
+    /// * the descending pick — `MOV ECX,ESI; MOV EAX,1; SHL AL,CL; TEST
+    ///   DIL,AL; JNZ; DEC ESI; JNS` (`for n = d; n >= 0; n--`).
+    ///
+    /// Any failure un-resolves the AOB, so `services::ssq_path` never treats
+    /// a build as self-discovering on an unverified match (the
+    /// split-discovery mod stands down on that claim).
+    fn derive_build_ssq_path_v2(&mut self) {
+        const NAME: &str = "build_ssq_path_v2";
+        const WINDOW: usize = 0x400;
+        const PROBE_LOOP: &str = "8D 43 31 89 44 24 28 48 89 4C 24 20 4C 8D 0D ?? ?? ?? ?? 4C 8D 05 ?? ?? ?? ?? BA 00 01 00 00 48 8D 4D ?? E8 ?? ?? ?? ?? 48 8D 55 ?? 48 8D 4D ?? FF 15 ?? ?? ?? ?? 84 C0 74 ?? 8B CB B8 01 00 00 00 D2 E0 40 0A F8 40 88 7C 24 ?? FF C3 83 FB 05";
+        const PICK_LOOP: &str = "8B CE B8 01 00 00 00 D2 E0 40 84 C7 75 ?? FF CE 79";
+        let Some(entry) = self.get_address(NAME) else {
+            return;
+        };
+        let fail = |this: &mut Self, why: &str| {
+            this.resolved.remove(NAME);
+            log_warn!("  [-] {} -- {}; un-resolved", NAME, why);
+        };
+        let base = self.base as usize;
+        let size = self.size;
+        let entry_off = (entry as usize).wrapping_sub(base);
+        if entry_off >= size {
+            return fail(self, "entry outside the module");
+        }
+        let window = WINDOW.min(size - entry_off);
+        let cstr_is = |p: *const u8, want: &[u8]| -> bool {
+            let off = (p as usize).wrapping_sub(base);
+            if off >= size || off + want.len() + 1 > size {
+                return false;
+            }
+            unsafe { std::slice::from_raw_parts(p, want.len()) == want && *p.add(want.len()) == 0 }
+        };
+        let probe = scan_pattern_all(entry, window, PROBE_LOOP);
+        let [site] = probe.as_slice() else {
+            return fail(self, "probe loop not exactly once in the body");
+        };
+        let site = site.address;
+        let (dir, fmt) = unsafe {
+            (
+                decode_rip_relative(site.add(15)),
+                decode_rip_relative(site.add(22)),
+            )
+        };
+        if !cstr_is(dir, b"data/mdb_apx/ssq/") {
+            return fail(self, "probe LEA R9 is not \"data/mdb_apx/ssq/\"");
+        }
+        if !cstr_is(fmt, b"%s%s_%c.ssq") {
+            return fail(self, "probe LEA R8 is not \"%s%s_%c.ssq\"");
+        }
+        if scan_pattern_all(entry, window, PICK_LOOP).len() != 1 {
+            return fail(self, "descending pick loop not exactly once in the body");
+        }
+        log_info!(
+            "  [+] {} -- disk-probe shape confirmed (probe loop at entry+0x{:X})",
+            NAME,
+            site as usize - entry as usize
+        );
     }
 
     /// Publish every `core::song_limit_sites` family as resolved addresses
@@ -3906,6 +4025,13 @@ impl SignatureStore {
                     continue;
                 }
             };
+            if hits.iter().any(|h| h.own_patched) {
+                log_info!(
+                    "  [+] {} -- {} site(s), already rewritten by SongLimitExpansion this boot",
+                    spec.name,
+                    hits.len()
+                );
+            }
             let several = hits.len() > 1;
             for (i, hit) in hits.iter().enumerate() {
                 let name = if several {
@@ -6475,15 +6601,22 @@ impl SignatureStore {
     /// READY?-dwell timer offset as `ddr_sel_dps_ready_timer_off` (see the
     /// signature's comment). Gates: disp32 at match+4 in 0x40..0x400 and
     /// 4-aligned; the COMISS operand (rip at match+11) a float in (0.5, 30);
-    /// the shutter global (rip at match+24) equal to `shutter_actor_global`
-    /// when that resolved. Any failure un-resolves the AOB.
+    /// the shutter global equal to `shutter_actor_global` when that resolved
+    /// — read at match+24 on the inline shape, or from the first instruction
+    /// (`MOV r64,[rip]`) of the CALLed helper on the 20261124+ outlined shape
+    /// (`ddr_sel_dps_ready_dwell_v2`, promoted to the canonical name here).
+    /// Any failure un-resolves the AOB.
     fn derive_ddr_sel_intro(&mut self) {
         const NAME: &str = "ddr_sel_dps_ready_dwell";
-        let Some(site) = self.get_address(NAME) else {
-            return;
+        const NAME_V2: &str = "ddr_sel_dps_ready_dwell_v2";
+        let (site, outlined) = match (self.get_address(NAME), self.get_address(NAME_V2)) {
+            (Some(site), _) => (site, false),
+            (None, Some(site)) => (site, true),
+            (None, None) => return,
         };
         let fail = |this: &mut Self, why: &str| {
             this.resolved.remove(NAME);
+            this.resolved.remove(NAME_V2);
             log_warn!("  [-] {} -- {}; un-resolved", NAME, why);
         };
         unsafe {
@@ -6500,13 +6633,43 @@ impl SignatureStore {
             if !(t > 0.5 && t < 30.0) {
                 return fail(self, "threshold is not a plausible dwell");
             }
+            let shutter_load = if outlined {
+                let helper = decode_call_rel32(site.add(21));
+                let h_off = (helper as usize).wrapping_sub(self.base as usize);
+                // MOV r64,[rip+disp32]: REX.W 8B, ModRM mod=00 rm=101.
+                if h_off + 7 > self.size
+                    || *helper != 0x48
+                    || *helper.add(1) != 0x8B
+                    || (*helper.add(2) & 0xC7) != 0x05
+                {
+                    return fail(
+                        self,
+                        "outlined shutter helper does not open with a global load",
+                    );
+                }
+                decode_rip_relative(helper.add(3))
+            } else {
+                decode_rip_relative(site.add(24))
+            };
             if let Some(global) = self.get_address("shutter_actor_global") {
-                if decode_rip_relative(site.add(24)) != global {
+                if shutter_load != global {
                     return fail(self, "shutter global disagrees with shutter_actor_global");
                 }
             }
+            if outlined {
+                self.resolved.insert(NAME.into(), site);
+            }
             self.publish_value("ddr_sel_dps_ready_timer_off", off);
-            log_info!("  [+] {} verified (dwell {:.2} s)", NAME, t);
+            log_info!(
+                "  [+] {} verified (dwell {:.2} s{})",
+                NAME,
+                t,
+                if outlined {
+                    ", outlined shutter test"
+                } else {
+                    ""
+                }
+            );
         }
     }
 
@@ -11205,11 +11368,59 @@ impl SignatureStore {
         }
     }
 
+    /// Anchor the select-music `View` allocation (`new View` in the select-
+    /// music sequence's setup — the object holding one shared_ptr slot per
+    /// non-ALL-MUSIC folder) and publish its size imm32 and ctor.
+    ///
+    /// The `gameplay_obj_alloc` AOB's trailing `EB` (the JMP over the null
+    /// path) is gone on 20261124 — the compiler emits a NOP there — so its
+    /// first hit became `new FolderFrame` (0x250 bytes) instead of `new View`
+    /// (0x4A0). Every `MOV ECX,<size>; CALL new; MOV [RBP+d8],RAX; TEST;
+    /// JZ; MOV RCX,RAX; CALL ctor` site is therefore a candidate, and the
+    /// one whose ctor stores the `.?AVView@selectmusic@sequence@@` vtable
+    /// (within its first 0x40 bytes) is taken; anything but exactly one
+    /// such site publishes nothing (and un-resolves `gameplay_obj_alloc`).
     fn derive_gameplay_obj_addresses(&mut self) {
-        let alloc_site = match self.get_address("gameplay_obj_alloc") {
-            Some(a) => a,
-            None => return,
+        const ALLOC_PREFIX: &str =
+            "B9 ?? ?? ?? ?? E8 ?? ?? ?? ?? 48 89 45 ?? 48 85 C0 74 ?? 48 8B C8 E8";
+        const CTOR_CALL_OFF: usize = 22;
+        const VIEW_RTTI: &str = ".?AVView@selectmusic@sequence@@";
+        const CTOR_SCAN: usize = 0x40;
+
+        let first_hit = self.get_address("gameplay_obj_alloc");
+        let base = self.base as usize;
+        let mut picks: Vec<(*const u8, *const u8)> = Vec::new();
+        for m in scan_pattern_all(self.base, self.size, ALLOC_PREFIX) {
+            let ctor = unsafe { decode_call_rel32(m.address.add(CTOR_CALL_OFF)) };
+            let ctor_rva = (ctor as usize).wrapping_sub(base);
+            if ctor_rva >= self.size.saturating_sub(CTOR_SCAN) {
+                continue;
+            }
+            if unsafe { self.code_stores_vtable_of(ctor, CTOR_SCAN, VIEW_RTTI) } {
+                picks.push((m.address, ctor));
+            }
+        }
+        let (alloc_site, ctor_addr) = match picks.as_slice() {
+            [one] => *one,
+            _ => {
+                self.resolved.remove("gameplay_obj_alloc");
+                log_warn!(
+                    "  [-] gameplay_obj_alloc -- {} allocation site(s) construct {} (expected 1)",
+                    picks.len(),
+                    VIEW_RTTI
+                );
+                return;
+            }
         };
+        if first_hit != Some(alloc_site) {
+            log_info!(
+                "  [+] gameplay_obj_alloc (derived) @ +0x{:X} (View ctor gate; the AOB's first hit was {})",
+                alloc_site as usize - base,
+                first_hit.map_or("none".to_string(), |a| format!("+0x{:X}", a as usize - base))
+            );
+            self.resolved
+                .insert("gameplay_obj_alloc".into(), alloc_site);
+        }
 
         unsafe {
             // Size imm32 is at offset +1 from the B9 (MOV ECX, imm32)
@@ -11224,20 +11435,33 @@ impl SignatureStore {
                 original_size
             );
 
-            // Constructor CALL is at offset +22 (E8 xx xx xx xx)
-            let ctor_call = alloc_site.add(22);
-            if *ctor_call != 0xE8 {
-                log_warn!(
-                    "  [-] gameplay_obj_ctor -- expected E8 at alloc+22, got 0x{:02X}",
-                    *ctor_call
-                );
-                return;
-            }
-            let ctor_addr = decode_call_rel32(ctor_call);
             self.resolved.insert("gameplay_obj_ctor".into(), ctor_addr);
             let offset = ctor_addr.offset_from(self.base) as usize;
             log_info!("  [+] gameplay_obj_ctor (derived) @ +0x{:X}", offset);
         }
+    }
+
+    /// Whether the `len` bytes at `code` hold a RIP-relative `LEA r64,[rip+d]`
+    /// whose target is a vftable of RTTI class `rtti_name` (any of the
+    /// class's vftables — a multiply-inherited ctor installs several).
+    ///
+    /// # Safety
+    /// `code..code+len` must lie inside the module.
+    unsafe fn code_stores_vtable_of(&self, code: *const u8, len: usize, rtti_name: &str) -> bool {
+        let bytes = std::slice::from_raw_parts(code, len);
+        for i in 0..len.saturating_sub(7) {
+            let is_lea = (bytes[i] == 0x48 || bytes[i] == 0x4C)
+                && bytes[i + 1] == 0x8D
+                && (bytes[i + 2] & 0xC7) == 0x05;
+            if !is_lea {
+                continue;
+            }
+            let target = decode_rip_relative(code.add(i + 3)) as usize;
+            if self.rtti_class_name_of_vtable(target).as_deref() == Some(rtti_name) {
+                return true;
+            }
+        }
+        false
     }
 
     fn find_sprite_vtable(&mut self) {
@@ -11462,6 +11686,222 @@ impl SignatureStore {
             let offset = unsafe { func_addr.offset_from(self.base) as usize };
             log_info!("  [+] scene_transition (string ref) @ +0x{:X}", offset);
         }
+    }
+
+    /// Derive the canonical ↔ raw scene-id map (`core::scene_layout`) from
+    /// `createNextSequence`'s jump-table switch. The dispatch near the entry
+    /// (every build 20250805..20261124):
+    ///
+    /// ```text
+    /// CMP  EDI, n-1           83 FF ib        ; EDI = 1-indexed id - 1
+    /// JA   default            0F 87 rel32
+    /// MOVSXD RAX, EDI         48 63 C7
+    /// LEA  RDX, [image base]  48 8D 15 disp32
+    /// MOV  ECX, [RDX+RAX*4+table_rva]          8B 8C 82 disp32
+    /// ADD  RCX, RDX ; JMP RCX 48 03 CA FF E1
+    /// ```
+    ///
+    /// Each case's fingerprint is the set of `*Sequence` classes whose
+    /// vftables are LEA'd in the case's own code (up to the next case
+    /// target, ≤ 0x600 bytes) or in the first 0x180 bytes of any function it
+    /// CALLs. Optional: a failure logs a WARN and leaves `scene_layout()`
+    /// `None` (scene_manager then passes the game's ids through unchanged,
+    /// correct only on 20260721–20261027). Publishes `scene_layout_cases`.
+    fn derive_scene_layout(&mut self) {
+        const TAG: &str = "scene_layout";
+        const DISPATCH: &str =
+            "83 ?? ?? 0F 87 ?? ?? ?? ?? 48 63 ?? 48 8D ?? ?? ?? ?? ?? 8B ?? ?? ?? ?? ?? ?? 48 03 ?? FF ??";
+        const DISPATCH_WINDOW: usize = 0x300;
+        const CASE_SPAN_MAX: usize = 0x600;
+        const CALLEE_SPAN: usize = 0x180;
+        let Some(func) = self.get_address("scene_transition") else {
+            log_warn!("  [-] {} -- scene_transition unresolved", TAG);
+            return;
+        };
+        let base = self.base as usize;
+        let end = base + self.size;
+        let func_off = (func as usize).wrapping_sub(base);
+        if func_off + DISPATCH_WINDOW > self.size {
+            log_warn!("  [-] {} -- scene_transition outside the module", TAG);
+            return;
+        }
+        let Some(hit) = scan_pattern(func, DISPATCH_WINDOW, DISPATCH) else {
+            log_warn!("  [-] {} -- jump-table dispatch not found", TAG);
+            return;
+        };
+        let cases = unsafe {
+            let d = hit.address;
+            let b = |i: usize| *d.add(i);
+            // CMP r32,imm8 (reg form); MOV r32,[base+index*4+disp32]
+            // (ModRM mod=10 rm=100, SIB scale 4); the LEA must yield the
+            // image base the table RVAs are relative to.
+            if !(0xF8..=0xFF).contains(&b(1))
+                || (b(20) & 0xC7) != 0x84
+                || (b(21) >> 6) != 2
+                || decode_rip_relative(d.add(15)) as usize != base
+            {
+                log_warn!("  [-] {} -- dispatch shape mismatch", TAG);
+                return;
+            }
+            let count = b(2) as usize + 1;
+            let table = std::ptr::read_unaligned(d.add(22) as *const u32) as usize;
+            let default = decode_rip_relative(d.add(5)) as usize;
+            if !(16..=200).contains(&count) || table + count * 4 > self.size {
+                log_warn!(
+                    "  [-] {} -- implausible jump table ({} cases @ +0x{:X})",
+                    TAG,
+                    count,
+                    table
+                );
+                return;
+            }
+            let mut targets = Vec::with_capacity(count);
+            for k in 0..count {
+                let rva =
+                    std::ptr::read_unaligned(self.base.add(table + 4 * k) as *const u32) as usize;
+                if rva >= self.size {
+                    log_warn!("  [-] {} -- case {} target outside the module", TAG, k);
+                    return;
+                }
+                targets.push(base + rva);
+            }
+            let mut starts: Vec<usize> = targets.clone();
+            starts.push(default);
+            starts.sort_unstable();
+            starts.dedup();
+            targets
+                .iter()
+                .map(|&t| {
+                    let next = starts
+                        .iter()
+                        .copied()
+                        .find(|&s| s > t)
+                        .unwrap_or(t + CASE_SPAN_MAX);
+                    let stop = next.min(t + CASE_SPAN_MAX).min(end);
+                    self.scene_case_fingerprint(t, stop, CALLEE_SPAN)
+                })
+                .collect::<Vec<_>>()
+        };
+        match SceneLayout::derive(&cases) {
+            Ok(layout) => {
+                log_info!(
+                    "  [+] {} (derived) -- {}{}",
+                    TAG,
+                    layout.describe(),
+                    if layout.is_identity() {
+                        " (canonical numbering)"
+                    } else {
+                        ""
+                    }
+                );
+                self.publish_value("scene_layout_cases", layout.raw_count());
+                self.scene_layout = Some(layout);
+            }
+            Err(why) => {
+                log_warn!(
+                    "  [-] {} -- {} cases did not align to the canonical numbering: {}",
+                    TAG,
+                    cases.len(),
+                    why
+                );
+            }
+        }
+    }
+
+    /// One `createNextSequence` case's `*Sequence` class fingerprint over the
+    /// code `[start, stop)` (see [`Self::derive_scene_layout`]); sorted and
+    /// deduplicated `scene_layout::class_token`s. Byte-granular scans, so
+    /// every candidate must survive the strict RTTI walk to count.
+    unsafe fn scene_case_fingerprint(
+        &self,
+        start: usize,
+        stop: usize,
+        callee_span: usize,
+    ) -> Vec<String> {
+        let base = self.base as usize;
+        let end = base + self.size;
+        let mut tokens: Vec<String> = Vec::new();
+        let add = |vt: usize, tokens: &mut Vec<String>| {
+            if let Some(token) = self
+                .rtti_class_name_of_vtable(vt)
+                .and_then(|name| scene_layout::class_token(&name))
+            {
+                tokens.push(token);
+            }
+        };
+        let lea_targets = |from: usize, to: usize| -> Vec<usize> {
+            let mut out = Vec::new();
+            let mut i = from;
+            while i + 7 < to {
+                let p = i as *const u8;
+                if (*p == 0x48 || *p == 0x4C) && *p.add(1) == 0x8D && (*p.add(2) & 0xC7) == 0x05 {
+                    out.push(decode_rip_relative(p.add(3)) as usize);
+                }
+                i += 1;
+            }
+            out
+        };
+        for vt in lea_targets(start, stop) {
+            add(vt, &mut tokens);
+        }
+        let mut i = start;
+        while i + 5 <= stop {
+            let p = i as *const u8;
+            if *p == 0xE8 {
+                let callee = decode_call_rel32(p) as usize;
+                if callee >= base && callee + callee_span <= end {
+                    for vt in lea_targets(callee, callee + callee_span) {
+                        add(vt, &mut tokens);
+                    }
+                }
+            }
+            i += 1;
+        }
+        tokens.sort_unstable();
+        tokens.dedup();
+        tokens
+    }
+
+    /// The MSVC RTTI type name (`.?AV…@@`) of the class whose vftable starts
+    /// at `vt`, or `None` unless `vt[-1]` points at a well-formed in-module
+    /// CompleteObjectLocator (signature 1, `pSelf` pointing back at itself)
+    /// whose TypeDescriptor holds a printable NUL-terminated name.
+    unsafe fn rtti_class_name_of_vtable(&self, vt: usize) -> Option<String> {
+        let base = self.base as usize;
+        let vt_rva = vt.checked_sub(base)?;
+        if vt_rva < 8 || vt_rva + 8 > self.size {
+            return None;
+        }
+        let col = std::ptr::read_unaligned((vt - 8) as *const usize);
+        let col_rva = col.checked_sub(base)?;
+        if col_rva + 0x18 > self.size {
+            return None;
+        }
+        let col_p = col as *const u8;
+        if std::ptr::read_unaligned(col_p as *const u32) != 1
+            || std::ptr::read_unaligned(col_p.add(0x14) as *const u32) as usize != col_rva
+        {
+            return None;
+        }
+        let td_rva = std::ptr::read_unaligned(col_p.add(0xC) as *const u32) as usize;
+        let name_rva = td_rva + 0x10;
+        if name_rva >= self.size {
+            return None;
+        }
+        let max = (self.size - name_rva).min(256);
+        let name = std::slice::from_raw_parts(self.base.add(name_rva), max);
+        let len = name.iter().position(|&c| c == 0)?;
+        let name = &name[..len];
+        if name.is_empty() || !name.iter().all(|&c| c > 0x20 && c < 0x7F) {
+            return None;
+        }
+        Some(String::from_utf8_lossy(name).into_owned())
+    }
+
+    /// The canonical ↔ raw scene-id map, when `derive_scene_layout`
+    /// succeeded.
+    pub fn scene_layout(&self) -> Option<&SceneLayout> {
+        self.scene_layout.as_ref()
     }
 
     fn find_auto_foot_panel(&mut self) {

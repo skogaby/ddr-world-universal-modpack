@@ -7,9 +7,55 @@
 //! every resolver means "let the game's original builder answer". The
 //! answer type is generic so the chain can be tested without the game's
 //! `Choice` enum.
+//!
+//! [`BuilderKind`] names which of the two known shapes of that original
+//! the build carries (`docs/split_ssq_research.md` §11).
 
 /// `fn(basename bytes, difficulty 0..4) -> Option<answer>`.
 pub type Resolver<C> = fn(&[u8], usize) -> Option<C>;
+
+/// The shape of the game's own SSQ path builder — what answers when no
+/// resolver does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuilderKind {
+    /// ≤ 20260915 (`build_ssq_path`): a hardcoded per-build `repe cmpsb`
+    /// split-song table; a `_N` file the table does not list is never named.
+    StaticTable,
+    /// 20261027+ (`build_ssq_path_v2`): probes `<b>_1..5.ssq` through
+    /// `avs_fs_lstat` on the first call per basename, caches the presence
+    /// bits for the process lifetime and names the highest present `N ≤ d+1`
+    /// (else the unsplit file) — split discovery by file name, built in.
+    DiskProbe,
+}
+
+impl BuilderKind {
+    /// The kind from which signature resolved; the table shape wins if both
+    /// did (they never co-exist — the two AOBs are disjoint on every build).
+    #[must_use]
+    pub fn from_resolved(static_table: bool, disk_probe: bool) -> Option<Self> {
+        match (static_table, disk_probe) {
+            (true, _) => Some(Self::StaticTable),
+            (false, true) => Some(Self::DiskProbe),
+            (false, false) => None,
+        }
+    }
+
+    /// Whether the stock builder already finds `<b>_N.ssq` files on disk
+    /// (LayeredFS-visible), i.e. a disk-index resolver is redundant.
+    #[must_use]
+    pub fn discovers_split_files(self) -> bool {
+        matches!(self, Self::DiskProbe)
+    }
+
+    /// Short label for the boot log.
+    #[must_use]
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::StaticTable => "static split-song table",
+            Self::DiskProbe => "disk probe + per-basename cache",
+        }
+    }
+}
 
 /// Ordered resolver list. Cheap to clone (fn pointers), so the live chain
 /// is replaced wholesale on each registration and read lock-free.
@@ -133,6 +179,29 @@ mod tests {
         c.register(10, answers_a_late);
         c.register(10, answers_a);
         assert_eq!(c.resolve(b"a", 0), Some(99));
+    }
+
+    #[test]
+    fn builder_kind_follows_the_resolved_signature() {
+        assert_eq!(
+            BuilderKind::from_resolved(true, false),
+            Some(BuilderKind::StaticTable)
+        );
+        assert_eq!(
+            BuilderKind::from_resolved(false, true),
+            Some(BuilderKind::DiskProbe)
+        );
+        assert_eq!(
+            BuilderKind::from_resolved(true, true),
+            Some(BuilderKind::StaticTable)
+        );
+        assert_eq!(BuilderKind::from_resolved(false, false), None);
+    }
+
+    #[test]
+    fn only_the_disk_probe_discovers_split_files() {
+        assert!(!BuilderKind::StaticTable.discovers_split_files());
+        assert!(BuilderKind::DiskProbe.discovers_split_files());
     }
 
     #[test]

@@ -222,8 +222,9 @@ fn on_scene_change(prev: i32, next: i32) {
         restore_all("gameplay exit");
     }
 
-    if next == scene::SONG_TO_STAGE_INTERSTITIAL {
-        // Lock the wheel code for the upcoming song.
+    if scene::is_stage_entry(prev, next) {
+        // Lock the wheel code for the upcoming song (the song-select →
+        // stage hand-off: 25 → 26, or 25 → 27 on builds without 26).
         let code = super::ui::current_code();
         if let Ok(mut guard) = LOCKED_CODE.lock() {
             *guard = code;

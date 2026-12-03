@@ -2160,3 +2160,31 @@ from being *built* belongs on the request (`stage_save_request`; an idle save st
 only at song end, suspect a per-note stream meeting a fixed-size save field before the results
 screen. `scripts/gen_stepmania_marathon_test.py` makes the repro (20,000 steps in three
 minutes). RE: `docs/stepmania_runtime_packs_feasibility.md` §20.
+
+## `avs_fs_lstat` returns 1 / 0, not 0 / -1 — and 20261027+ probes split SSQs with it (2026-12-02)
+
+libavs-win64's `avs_fs_lstat` (ordinal 100; `XCnbrep7000063` in the copy disassembled)
+returns `1` when the path exists and `0` otherwise (NULL args included); every gamemdx
+caller tests `AL != 0`. It
+never returns a negative value, so a `rc < 0` failure test reads every missing file as
+present with a zeroed stat (`avs_layeredfs::file_hooks::avs_stat` has exactly that test —
+its only consumer, the arc cache hash, then hashes `path:0:0` instead of `path`; harmless
+but wrong). This matters more since the 20261027 update: the SSQ path builder lost its
+song table and now calls `avs_fs_lstat` on `data/mdb_apx/ssq/<b>_1..5.ssq` for every new
+basename (latched per process), so our lstat hook's answer IS the game's split-file
+discovery. RE: `docs/split_ssq_research.md` §11.
+
+## Scene ids are build-numbered — the crate speaks canonical ids (2026-12-02)
+
+`createNextSequence`'s switch is renumbered whenever Konami adds or removes a scene:
+20260721 inserted canonical 39 (20250805 / 20260224 have 58 cases), and 20261124 removed all
+three `SelectMusicTerminateSequence` cases (26, 48, 50), so its GAMEPLAY is raw 27 and every
+`scene::GAMEPLAY` gate (S-Marvelous, quick restart/fail, …) silently went dead on the first
+20261124 boot — nothing failed to resolve, the mods just never saw scene 28. Rules: compare
+only against `types::scenes::scene` constants (canonical = the 20260721–20261027 numbering;
+`scene_manager` translates via the derived `core::scene_layout`), pass `finish` the id from
+`scene_manager::game_scene_id_1idx`, and never assume scene 26 exists — 20261124 goes
+SONG_SELECT → STAGE_INDICATOR directly (`scene::is_stage_entry`). A boot log whose scene
+lines show `UNKNOWN_n` / `BUILD_ONLY_RAW_n` around a play cycle, or a song played entirely
+inside a non-GAMEPLAY scene, means the layout moved again — check the
+`[+] scene_layout (derived)` line. RE: `docs/ddr_world_scene_ids.md`.

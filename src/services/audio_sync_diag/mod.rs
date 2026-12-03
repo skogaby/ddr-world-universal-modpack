@@ -59,8 +59,17 @@ use retour::GenericDetour;
 
 use crate::core::{hooks, memory, scanner, signatures::SignatureStore};
 use crate::services::{judge_hook, scene_manager, song_rate::clock_patch};
+use crate::types::scenes::scene;
 use crate::{log_info, log_warn};
 use model::*;
+
+// The pure model's scene literals must be the canonical ones.
+const _: () = assert!(
+    SCENE_ATTRACT_DEMO == scene::ATTRACT_DEMO
+        && SCENE_SONG_TO_STAGE == scene::SONG_TO_STAGE_INTERSTITIAL
+        && SCENE_STAGE_INDICATOR == scene::STAGE_INDICATOR
+        && SCENE_GAMEPLAY == scene::GAMEPLAY
+);
 
 const CAPACITY: usize = 512;
 const OUTPUT_LIMIT: u64 = 32 * 1024 * 1024;

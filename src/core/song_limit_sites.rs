@@ -13,6 +13,16 @@
 //! `property_mem_read` mode load is not one AOB (the bytes between it and
 //! the READ site differ between builds) and is derived by
 //! [`find_mode_site`] from each READ hit instead.
+//!
+//! The mod's boot-time writes land before the signature store runs its
+//! publication pass, and every pattern spells out the stock immediate, so a
+//! rescan of the live image would miss every site the mod already
+//! expanded. The mod reports each write through [`note_own_write`]; both
+//! finders then also accept exactly the values recorded at exactly those
+//! addresses, which reproduces the result a scan of the untouched image
+//! would give.
+
+use std::sync::Mutex;
 
 use crate::core::scanner::scan_pattern_all;
 
@@ -135,12 +145,52 @@ pub const MODE_SCAN_BACK: usize = 32;
 pub struct Hit {
     pub address: *const u8,
     pub offset: usize,
+    /// At least one immediate holds a value this process's own patcher
+    /// wrote (see [`note_own_write`]) instead of the stock one.
+    pub own_patched: bool,
+}
+
+/// Every imm32 this process's own patcher has written, as
+/// `(address, value)`; the latest write per address wins.
+static OWN_WRITES: Mutex<Vec<(usize, u32)>> = Mutex::new(Vec::new());
+
+/// Record that this process wrote `value` at `addr`, an immediate of a site
+/// one of the finders returned. Call on every write, stock restores
+/// included.
+pub fn note_own_write(addr: *const u8, value: u32) {
+    if let Ok(mut writes) = OWN_WRITES.lock() {
+        let key = addr as usize;
+        match writes.iter_mut().find(|(a, _)| *a == key) {
+            Some(slot) => slot.1 = value,
+            None => writes.push((key, value)),
+        }
+    }
+}
+
+fn own_writes() -> Vec<(usize, u32)> {
+    OWN_WRITES.lock().map(|w| w.clone()).unwrap_or_default()
+}
+
+fn own_write_at(writes: &[(usize, u32)], addr: *const u8) -> Option<u32> {
+    writes
+        .iter()
+        .find(|(a, _)| *a == addr as usize)
+        .map(|&(_, v)| v)
 }
 
 /// Scan `spec` and verify it: exactly `spec.hits` hits (in address order),
-/// each holding every immediate's stock value. Any deviation is an error
-/// naming the reason — callers touch nothing then.
+/// each holding every immediate's stock value — or, for an immediate this
+/// process already rewrote, exactly the value it recorded there. Any
+/// deviation is an error naming the reason — callers touch nothing then.
 pub fn find(base: *const u8, size: usize, spec: &SiteSpec) -> Result<Vec<Hit>, String> {
+    match find_stock(base, size, spec) {
+        Ok(hits) => Ok(hits),
+        Err(reason) => find_own_patched(base, size, spec).ok_or(reason),
+    }
+}
+
+/// The scan of an image nothing of ours has touched.
+fn find_stock(base: *const u8, size: usize, spec: &SiteSpec) -> Result<Vec<Hit>, String> {
     let hits = scan_pattern_all(base, size, spec.pattern);
     if hits.len() != spec.hits {
         return Err(format!(
@@ -164,23 +214,74 @@ pub fn find(base: *const u8, size: usize, spec: &SiteSpec) -> Result<Vec<Hit>, S
         out.push(Hit {
             address: h.address,
             offset: h.offset,
+            own_patched: false,
         });
     }
     Ok(out)
 }
 
+/// The hit set [`find_stock`] would return had this process not rewritten
+/// any immediate: scan with every immediate masked, keep the hits whose
+/// immediates each hold the stock value or exactly the value recorded at
+/// that address, and accept only `spec.hits` of them with at least one
+/// recorded write among them. A site whose surrounding bytes changed, or
+/// whose immediate holds anything we did not write, still fails.
+fn find_own_patched(base: *const u8, size: usize, spec: &SiteSpec) -> Option<Vec<Hit>> {
+    let writes = own_writes();
+    if writes.is_empty() {
+        return None;
+    }
+    let mut tokens: Vec<&str> = spec.pattern.split_whitespace().collect();
+    for imm in spec.imms {
+        for tok in tokens.iter_mut().skip(imm.offset).take(4) {
+            *tok = "??";
+        }
+    }
+    let masked = tokens.join(" ");
+    let mut out = Vec::new();
+    for h in scan_pattern_all(base, size, &masked) {
+        let mut ok = true;
+        let mut own_patched = false;
+        for imm in spec.imms {
+            let addr = unsafe { h.address.add(imm.offset) };
+            let val = unsafe { read_u32(addr) };
+            if val == imm.stock {
+                continue;
+            }
+            if own_write_at(&writes, addr) == Some(val) {
+                own_patched = true;
+            } else {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            out.push(Hit {
+                address: h.address,
+                offset: h.offset,
+                own_patched,
+            });
+        }
+    }
+    (out.len() == spec.hits && out.iter().any(|h| h.own_patched)).then_some(out)
+}
+
 /// The imm32 address of the `MOV R8D, 0x11` that loads the parser mode
 /// before the READ site `read_hit`: exactly one such instruction within
-/// [`MODE_SCAN_BACK`] bytes before it, else `None`.
+/// [`MODE_SCAN_BACK`] bytes before it, else `None`. An imm32 this process
+/// rewrote counts when it holds exactly the recorded value.
 pub fn find_mode_site(base: *const u8, read_hit: &Hit) -> Option<*const u8> {
     let start = read_hit.offset.checked_sub(MODE_SCAN_BACK)?;
     let window: &[u8] = unsafe { std::slice::from_raw_parts(base.add(start), MODE_SCAN_BACK) };
+    let writes = own_writes();
     let mut found: Option<usize> = None;
     for i in 0..=MODE_SCAN_BACK - 6 {
-        if window[i..i + 2] == MODE_PREFIX
-            && u32::from_le_bytes([window[i + 2], window[i + 3], window[i + 4], window[i + 5]])
-                == STOCK_PROPERTY_MODE
-        {
+        if window[i..i + 2] != MODE_PREFIX {
+            continue;
+        }
+        let val = u32::from_le_bytes([window[i + 2], window[i + 3], window[i + 4], window[i + 5]]);
+        let imm_addr = unsafe { base.add(start + i + MODE_IMM_OFFSET) };
+        if val == STOCK_PROPERTY_MODE || own_write_at(&writes, imm_addr) == Some(val) {
             if found.is_some() {
                 return None;
             }
