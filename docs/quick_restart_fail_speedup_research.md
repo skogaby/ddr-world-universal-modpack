@@ -483,8 +483,11 @@ same frame thread the loader evaluates them on.
   fallback** — and doubles as the fast path's "gameplay is live" probe
   (`find_gameplay_actors` non-empty ⇒ the child at `TS+0x58` really is a
   live `DancePlaySequence`).
-- `score_guard` semantics unchanged: restart clears the song taint, fail
-  sets the quick-fail taint (per-song suppression + session logout taint).
+- `score_guard` semantics unchanged: restart clears the song taint, a
+  results-skipping fail sets the quick-fail taint (per-song suppression +
+  session logout taint); a fail that shows the results screen (SKIP
+  RESULTS OFF, or the skip refused) is not tainted by it and submits as a
+  natural FAILED play.
   The fast fail skips `ResultSequence` entirely, so there is no per-stage
   save to suppress; the logout sanitise still covers the session
   write-back.

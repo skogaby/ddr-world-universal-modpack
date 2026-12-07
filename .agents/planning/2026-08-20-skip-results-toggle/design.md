@@ -19,7 +19,7 @@ instant cut to song select. New player-facing bool row on the injected MODS tab:
 | D3 | `PersistMode::Full` (wire `mod_skip_results_fast_exit`); bemani-buddy migration in scope. |
 | D4 | Textures generated via `option_strings.py` + `gen_option_labels.py`, run locally. |
 | D5 | Scope: quick FAIL only. Quick restart (press 1) and quick logout (triple-9) unaffected. |
-| D6 | Score taint (`score_guard::set_quick_fail`) applies in BOTH modes — the play is incomplete either way; the results *display* reads live state and is unaffected by save suppression. |
+| D6 | ~~Score taint (`score_guard::set_quick_fail`) applies in BOTH modes — the play is incomplete either way; the results *display* reads live state and is unaffected by save suppression.~~ **Superseded 2026-12-07 (maintainer):** only results-skipping exits set the quick-fail taint; an exit that shows the results screen submits as a natural FAILED play (other taint sources still suppress). |
 
 ## RE findings — why direct-to-results was rejected
 

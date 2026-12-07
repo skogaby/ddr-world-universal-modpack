@@ -143,7 +143,7 @@ A brand-new judgement tier above Marvelous: steps landed within **±12 ms** earn
 ![S-Marvelous Results 2](screenshots/smarv_results_2.png)
 
 ### Quick Restart, Quick Fail, Quick Logout
-Press **1** mid-song to instantly restart it (optionally with a countdown), **3** to bail out to song select, and triple-press **9** at song select to end your session on the spot. Combined with **Premium Free** (unlimited stages per credit), your cabinet becomes a practice machine.
+Press **1** mid-song to instantly restart it (optionally with a countdown), **3** to bail out to song select, and triple-press **9** at song select to end your session on the spot. A quick fail skips the results screen and its score isn't submitted; turn off **Skip Results on Fast Exit** (Mods tab) to see the results screen instead, and the play is saved as an ordinary failed score. Combined with **Premium Free** (unlimited stages per credit), your cabinet becomes a practice machine.
 
 ### 2-Player BPL Mode
 Playing head-to-head with a friend — or against the [Versus Bot](#versus-bot--play-2-player-against-a-cpu-or-your-target-score)? Turn on **2-Player BPL Mode** and every local 2-player versus song gets the in-shop battle HUD that's normally locked behind two LAN-linked cabinets and a matching session: a score board per player, side-by-side score-ratio gauges, live **1st / 2nd** rank badges that swap the moment the lead changes, and the running point margin between you. Spectators can read who's winning at a glance without squinting at two separate scores. It's the game's own battle UI — same art, same animations — running on ordinary versus play, so it shows whichever score type your cabinet uses (money or EX) and never touches scoring or saves. Solo, doubles and course play are unaffected.
@@ -237,7 +237,7 @@ In fullscreen the size must be one your display supports (otherwise the game sta
 
 ## Your Scores Are Safe
 
-The modpack takes score integrity seriously. Anything that would make a score dishonest — Autoplay, Assist Tick, a quick-fail, an altered Training Mode run, a non-100% song speed — marks that song, and marked scores are **never submitted to the server**. Your profile, settings, and cosmetics still save normally. Autoplay additionally renders a visible watermark so videos of autoplayed runs are identifiable. In a Versus Bot session the bot's side carries the same mark (it never reaches the server) while your own side is saved exactly as in any stock play. StepMania-pack songs are always marked: the server never learns they exist. If the safety machinery ever can't initialize, the modpack errs on the side of submitting nothing.
+The modpack takes score integrity seriously. Anything that would make a score dishonest — Autoplay, Assist Tick, a quick-fail that skips the results screen, an altered Training Mode run, a non-100% song speed — marks that song, and marked scores are **never submitted to the server**. Your profile, settings, and cosmetics still save normally. Autoplay additionally renders a visible watermark so videos of autoplayed runs are identifiable. In a Versus Bot session the bot's side carries the same mark (it never reaches the server) while your own side is saved exactly as in any stock play. StepMania-pack songs are always marked: the server never learns they exist. If the safety machinery ever can't initialize, the modpack errs on the side of submitting nothing.
 
 ## The Game Identifies Itself as a Modded Build
 

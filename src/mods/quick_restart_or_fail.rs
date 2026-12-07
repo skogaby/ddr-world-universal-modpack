@@ -11,7 +11,11 @@
 //!     + the stage results screen showing the score up to the drop-out +
 //!     the game's own natural tail). See §13 of the research doc for why
 //!     a direct results-loader `finish` was rejected (the play record is
-//!     only committed by the natural song-end machinery).
+//!     only committed by the natural song-end machinery). Score policy:
+//!     only an exit that SKIPS the results screen sets the score_guard
+//!     quick-fail taint; an exit that shows results (option OFF, or the
+//!     skip refused — course / session-ending stage) submits as an
+//!     ordinary FAILED play, subject to every other taint source.
 //!   - **1** → Quick Restart. Cut straight into a fresh play of the same
 //!     song — no fade, no banner, no READY panel. A press while a
 //!     previous restart's in-place reset is still in flight is dropped
@@ -1431,10 +1435,13 @@ fn trigger_fail(presser_side: usize) {
         return;
     }
 
-    // A quick failure fails out both sides at once, so the resulting play is
-    // incomplete for everyone. Taint the score guard so neither side's score is
-    // submitted for this song (and the session's logout save is sanitised too).
-    score_guard::set_quick_fail();
+    // Score taint: only the results-SKIPPING exits set the quick-fail taint
+    // (both sides — the fail is cabinet-wide). An exit that reaches the
+    // results screen is a natural FAILED play and submits like one; every
+    // other taint source (autoplay, training, assist tick, song rate,
+    // injected song) still suppresses independently in `score_guard`. Each
+    // skip path sets the taint right after it fires — the per-stage save
+    // runs frames later, never inside the synchronous exit call.
 
     // SKIP RESULTS ON FAST EXIT = OFF for the pressing side: take the
     // natural fail flow with NO redirect — fade + FAILED banner + the
@@ -1442,7 +1449,7 @@ fn trigger_fail(presser_side: usize) {
     // game's own natural tail (which decides session continuation, so no
     // predicate is needed). This is the proven predicate-fail fallback
     // path; see the module doc for why a direct results-loader `finish`
-    // was rejected.
+    // was rejected. No quick-fail taint: the results screen is shown.
     if !SKIP_RESULTS
         .get(presser_side)
         .map(|s| s.load(Ordering::Acquire))
@@ -1465,6 +1472,7 @@ fn trigger_fail(presser_side: usize) {
         // banner, no results screen; its getNextID lands on song select with
         // no redirect needed.
         if try_fast_finish(FAIL_FINISH_TARGET, "quick-fail (fast)") {
+            score_guard::set_quick_fail();
             log_info!(
                 "QuickRestartOrFail: quick-fail (fast) skips results -- stale-record reset armed for the next song select"
             );
@@ -1480,6 +1488,7 @@ fn trigger_fail(presser_side: usize) {
                 Some(scene::CAUTION_TO_SONG_INTERSTITIAL),
                 "quick-fail (skip results)",
             ) {
+                score_guard::set_quick_fail();
                 log_info!(
                     "QuickRestartOrFail: quick-fail (skip results) skips results -- stale-record reset armed for the next song select"
                 );
@@ -1490,6 +1499,8 @@ fn trigger_fail(presser_side: usize) {
         }
         disarm_record_virginise();
     }
+    // Results shown (course / session-ending stage / skip unavailable):
+    // like the OFF path, no quick-fail taint.
     fail_song(None, "quick-fail (full natural tail)");
 }
 

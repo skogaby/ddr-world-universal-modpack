@@ -14,8 +14,10 @@
 //!
 //! A play is "tainted" — and its score must not reach the eamuse backend —
 //! when it was either **faked** (Autoplay enabled for that side) or
-//! **incomplete** (a press-`3` Quick Failure, which fails out *both* sides at
-//! once), or otherwise **assisted**: a Training Mode session altered the song
+//! **incomplete** (a press-`3` Quick Failure that skips the results screen —
+//! it fails out *both* sides at once; a quick failure that shows results is
+//! an ordinary FAILED play and is not tainted by it), or otherwise
+//! **assisted**: a Training Mode session altered the song
 //! (a section bound engaged, a marker was set, or a seek fired — R5), or the
 //! side played it with Assist Tick claps enabled. The profile save the game
 //! performs is per-side, and there are two
@@ -119,7 +121,9 @@ static AUTOPLAY_TAINT: [AtomicBool; SIDES] = [AtomicBool::new(false), AtomicBool
 
 /// Quick-fail taint for the current song. A press-`3` gesture fails out both
 /// sides at once, so this single flag forces suppression of the per-stage save
-/// for *both* sides. Set when the gesture fires; cleared at gameplay (re)entry.
+/// for *both* sides. Set only when the gesture fires a results-SKIPPING exit
+/// (a quick fail that shows the results screen is a natural FAILED play and
+/// submits); cleared at gameplay (re)entry.
 static QUICK_FAIL_TAINT: AtomicBool = AtomicBool::new(false);
 
 /// Injected-song (StepMania pack) taint for the current song. Level-written
@@ -707,9 +711,9 @@ pub fn set_autoplay_taint(side: usize, on: bool) {
     AUTOPLAY_TAINT[side].store(on, Ordering::Release);
 }
 
-/// Record that a Quick Failure fired this song. Forces the per-stage save of
-/// both sides to be suppressed. The session-sticky flag is latched when those
-/// saves are actually suppressed, not here.
+/// Record that a results-skipping Quick Failure fired this song. Forces the
+/// per-stage save of both sides to be suppressed. The session-sticky flag is
+/// latched when those saves are actually suppressed, not here.
 pub fn set_quick_fail() {
     QUICK_FAIL_TAINT.store(true, Ordering::Release);
 }
