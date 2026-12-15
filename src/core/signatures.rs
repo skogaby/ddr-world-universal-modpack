@@ -202,6 +202,40 @@ pub struct PaymentWindowLayout {
     pub move_fn: Option<usize>,
 }
 
+/// The options tab's cursor (see `SignatureStore::derive_option_tab_cursor`;
+/// touch R93).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct OptionTabCursorLayout {
+    /// `OptionTab` → its cursor (`OptionState<int>*`, the shared_ptr's
+    /// object pointer).
+    pub state: usize,
+    /// `move_cursor(OptionState<int>*, int steps)`.
+    pub move_fn: usize,
+}
+
+/// `CoverActor` (the lane cover; see `SignatureStore::derive_lane_cover`;
+/// touch R94): its functions and byte offsets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LaneCoverLayout {
+    /// `CoverActor::onUpdate` (the detour target).
+    pub update: usize,
+    /// The RTTI vtable (identity check of `this`).
+    pub vtable: usize,
+    /// `node_send_message(MessageNode*, int msg, void* data, int)`.
+    pub send_message: usize,
+    /// Owner pointer; `*(int*)owner` = the player index.
+    pub owner: usize,
+    /// i32 kind: 0 top, 1 bottom, 2 both.
+    pub kind: usize,
+    /// Visible byte (the START toggle).
+    pub visible: usize,
+    /// Active byte (set at stage start).
+    pub active: usize,
+    /// `vector<BM2D::CLayer*>` begins (end at +8): the top / bottom covers.
+    pub hide_layers: usize,
+    pub enter_layers: usize,
+}
+
 /// The e-amusement entry window's per-build layout (see
 /// `SignatureStore::derive_eam_entry`), byte offsets from the
 /// `EAmEntryWindowActor`.
@@ -4163,6 +4197,21 @@ const SIGNATURES: &[SignatureDefinition] = &[
         pattern: "48 8D 77 ?? 0F B7 46 ?? 8B 0C C6 85 C9 74 ?? 83 F9 3C 0F 85 ?? ?? ?? ?? 4C 63 87 ?? ?? ?? ??",
         description: "`EAmEntryWindowActor::onUpdate` (primary-vtable slot 6; 0x88560 @20260915) right after its stack-built step table (function+0x78e): `LEA RSI,[RDI+scene_state]; MOVZX EAX,word [RSI+cur]; MOV ECX,[RSI+RAX*8]; TEST ECX,ECX; JZ; CMP ECX,0x3C; JNZ; MOVSXD R8,[RDI+player]` — the card-touch check on the scene state (0x5c, cur 0x2a, player 0x110 on every build). `derive_eam_entry` takes the step state from the following `LEA RBX,[RDI+step_state]; MOVZX EAX,word [RBX+cur]; CMP dword [RBX+RAX*8],2` (0x88), parses the 68-slot table between the function entry and this site (`core::entry_steps`) and fingerprints it against the ark entry-flow ids. Touch R60. Unique on every build.",
     },
+    SignatureDefinition {
+        name: "option_tab_update",
+        pattern: "40 53 48 83 EC 20 48 8B D9 48 8B 89 ?? ?? 00 00 E8 ?? ?? ?? ?? 48 8D 8B ?? ?? 00 00 48 8B 01 FF 10 48 8D 8B ?? ?? 00 00 48 8B 01 48 83 C4 20 5B 48 FF 20",
+        description: "`OptionTab::onUpdate` (primary-vtable slot 7; 0x161bf0 @20260915, 0x162ba0 @20261124, 0x14cd00 @20250805): `MOV RCX,[RCX+state]` (0x1f8, the tab cursor `OptionState<int>`), `CALL settle_cursor`, then the two `ReactiveAction` updates (+0x270, +0x208 — the item action whose setter runs the tab's change callback, `tab_filter_fn`). `derive_option_tab_cursor` checks it is `ui_vt_option_tab`'s slot 7 and reads the state disp32 and `settle_cursor` (whose CALL after `MOV EDX,1` must be `option_cursor_move`). Touch R93 (research H §A). Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "option_cursor_move",
+        pattern: "48 83 EC 08 80 79 18 00 8B C2 4C 8B C1 0F 85 8D 00 00 00 4C 8B 59 28",
+        description: "`move_cursor(OptionState<int>*, int steps)` (0x180620 @20260915, 0x181810 @20261124, 0x16abd0 @20250805): nothing while locked (+0x18); else walks |steps| enabled slots (vector +0x20 / +0x28, stride 0x10 → item {+0 enabled, +4 value}) in the sign's direction, wrapping when +0x19 is set (forever when no slot is enabled), writing the index (+0) and value (+0x10) — no callback, sound or visual. LEFT / RIGHT / START on an options tab all call it; touch R93 calls it once with the whole enabled-slot count (the tab's own onUpdate then fires the filter once). Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "cover_actor_update",
+        pattern: "40 53 48 83 EC 20 80 B9 ?? ?? 00 00 00 48 8B D9 0F 84",
+        description: "`CoverActor::onUpdate` (vtable slot 6; 0x682a0 @20260915, 0x67a70 @20261124, 0x64480 @20250805): while active (`CMP byte [RCX+0x9a],0`) the lane cover's pad handling — trigger bit 23 → `node_send_message(this, 0x1040)` (toggle, 0.2 s debounce), repeat bit 24 / 25 → `node_send_message(this, 0x1041, ∓1)` (move). `services::lane_cover` owns the one detour on it (touch R94); `derive_lane_cover` checks it is the RTTI vtable's slot 6 and reads the owner / active fields and `node_send_message` from it. Unique on every build.",
+    },
 ];
 
 pub struct SignatureStore {
@@ -4329,6 +4378,8 @@ impl SignatureStore {
         self.derive_ddr_sel_gauge();
         self.derive_combo_actor();
         self.derive_call_voice();
+        // Plain AOB + RTTI (touch R94's lane cover).
+        self.derive_lane_cover();
         // Consumes derive_combo_actor.
         self.derive_ddr_sel_combo();
         // Consumes score_actor_vtable (find_gauge_vtables, above).
@@ -11042,6 +11093,8 @@ impl SignatureStore {
     fn derive_ui_tree(&mut self) {
         self.derive_component_layout();
         self.derive_ui_class_vtables();
+        // Consumes ui_vt_option_tab (above).
+        self.derive_option_tab_cursor();
         self.derive_component_name_offset();
         self.derive_grid_selection();
         self.derive_grid_follow();
@@ -12687,6 +12740,266 @@ impl SignatureStore {
             input_state: self.published_value("mode_input_state")? as u32,
             side_entry: self.published_value("mode_side_entry_offset")?,
             started: self.published_value("mode_entry_started_offset")?,
+        })
+    }
+
+    /// Touch R93 (Step 29; research H §A): the options tab's cursor, read on
+    /// 20260915 and swept on every build:
+    ///
+    /// ```text
+    /// OptionTab::onUpdate (option_tab_update = ui_vt_option_tab slot 7):
+    ///   PUSH RBX; SUB RSP,0x20; MOV RBX,RCX; MOV RCX,[RCX+state]; CALL settle_cursor; …
+    /// settle_cursor: … MOV EDX,1; MOV RCX,RSI; CALL move_cursor … OR EDX,-1; … CALL move_cursor
+    /// move_cursor (option_cursor_move):
+    ///   SUB RSP,8; CMP byte [RCX+0x18],0 (locked); …; MOV R11,[RCX+0x28];
+    ///   …; SUB R11,[RCX+0x20]; … MOVZX EBX,byte [R8+0x19] (wrap); …
+    ///   MOV RAX,[R9+RCX*8] (RCX = 2·index: 0x10 slots); CMP byte [RAX],0 (enabled);
+    ///   MOV [R8],EDX (index); … MOV ECX,[RAX+4]; MOV [R8+0x10],ECX (value)
+    /// ```
+    ///
+    /// Publishes `option_tab_state_offset` and `option_tab_move_cursor`
+    /// only when everything agrees (fail closed: the touch tab tap then
+    /// walks with LEFT / RIGHT).
+    fn derive_option_tab_cursor(&mut self) {
+        const TAG: &str = "option_tab_cursor";
+        let (Some(update), Some(mv), Some(vt)) = (
+            self.get_address("option_tab_update"),
+            self.get_address("option_cursor_move"),
+            self.get_address("ui_vt_option_tab"),
+        ) else {
+            return log_warn!(
+                "  [-] {} -- option_tab_update / option_cursor_move / ui_vt_option_tab unresolved",
+                TAG
+            );
+        };
+        let slot7 = self
+            .module_slice(unsafe { vt.add(7 * 8) }, 8)
+            .map(|b| usize::from_le_bytes(b.try_into().unwrap_or([0; 8])));
+        if slot7 != Some(update as usize) {
+            return log_warn!("  [-] {} -- OptionTab vtable slot 7 is not onUpdate", TAG);
+        }
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+        let state = rd32(unsafe { update.add(12) });
+        if !(0x100..0x400).contains(&state) || state % 8 != 0 {
+            return log_warn!("  [-] {} -- state offset 0x{:X} out of range", TAG, state);
+        }
+        let settle = unsafe { decode_call_rel32(update.add(16)) };
+        let Some(code) = self.module_slice(settle, 0xC0) else {
+            return log_warn!("  [-] {} -- settle_cursor outside the module", TAG);
+        };
+        let calls: Vec<*const u8> = (0..code.len().saturating_sub(13))
+            .filter(|&i| {
+                code.get(i..i + 5) == Some(&[0xBA, 0x01, 0x00, 0x00, 0x00][..])
+                    && code.get(i + 8) == Some(&0xE8)
+            })
+            .map(|i| unsafe { decode_call_rel32(settle.add(i + 8)) })
+            .collect();
+        if calls.as_slice() != [mv] {
+            return log_warn!(
+                "  [-] {} -- settle_cursor's MOV EDX,1 call is not move_cursor ({} sites)",
+                TAG,
+                calls.len()
+            );
+        }
+        // The cursor fields move_cursor reads / writes (constants in
+        // `ui_tree::option_tab`): in this order within its body.
+        let Some(body) = self.module_slice(mv, 0xA0) else {
+            return log_warn!("  [-] {} -- move_cursor body unreadable", TAG);
+        };
+        const FIELDS: [&[u8]; 7] = [
+            &[0x4C, 0x2B, 0x59, 0x20],       // SUB R11,[RCX+0x20]  slots begin
+            &[0x41, 0x0F, 0xB6, 0x58, 0x19], // MOVZX EBX,byte [R8+0x19]  wrap
+            &[0x48, 0x03, 0xC9, 0x49, 0x8B, 0x04, 0xC9], // ADD RCX,RCX; MOV RAX,[R9+RCX*8]  0x10 slots
+            &[0x80, 0x38, 0x00],                         // CMP byte [RAX],0  item enabled
+            &[0x41, 0x89, 0x10],                         // MOV [R8],EDX  index
+            &[0x8B, 0x48, 0x04],                         // MOV ECX,[RAX+4]  item value
+            &[0x41, 0x89, 0x48, 0x10],                   // MOV [R8+0x10],ECX  value
+        ];
+        let mut at = 0usize;
+        for f in FIELDS {
+            let Some(i) = body
+                .get(at..)
+                .and_then(|b| b.windows(f.len()).position(|w| w == f))
+            else {
+                return log_warn!(
+                    "  [-] {} -- move_cursor field access {:02X?} missing",
+                    TAG,
+                    f
+                );
+            };
+            at += i + f.len();
+        }
+        self.publish_value("option_tab_state_offset", state);
+        self.resolved.insert("option_tab_move_cursor".into(), mv);
+        log_info!(
+            "  [+] option_tab_move_cursor (derived) @ +0x{:X}",
+            mv as usize - self.base as usize
+        );
+    }
+
+    /// The options tab cursor (see `derive_option_tab_cursor`), or `None`.
+    pub fn option_tab_cursor_layout(&self) -> Option<OptionTabCursorLayout> {
+        Some(OptionTabCursorLayout {
+            state: self.published_value("option_tab_state_offset")?,
+            move_fn: self.get_address("option_tab_move_cursor")? as usize,
+        })
+    }
+
+    /// Touch R94 (Step 29; research H §B): `CoverActor` (the lane cover),
+    /// read on 20260915 and swept on every build. All from the class's own
+    /// code (RTTI vtable, single inheritance):
+    ///
+    /// ```text
+    /// slot 6 onUpdate (cover_actor_update):  CMP byte [RCX+active],0; …
+    ///   MOV R11,[RBX+owner]; …; MOVSXD RAX,[R11]            ; player index
+    ///   XOR R9D,R9D; MOV EDX,0x1041; MOV RCX,RBX; LEA R8D,[R9+1]; CALL node_send_message
+    /// slot 8 onReceiveMessage:  MOV RAX,[RCX+owner] …; MOV EAX,[RSI+kind]; MOV EDX,EDI;
+    ///   TEST EAX,EAX; JZ; DEC EAX; JZ; DEC EAX; JNZ; MOV RAX,[RBX]; MOV RCX,RBX;
+    ///   CALL [RAX+0x2f0]; … SUB EBP,0x1040; … CMP byte [RSI+visible],DIL; JZ;
+    ///   … CMP ECX,1; JNZ; NEG R12D; ADD EDX,R12D        ; 0x1041: Δ, negated for kind 1
+    /// slot 5 onTerminate:  MOV RBX,[RCX+enter+8]; MOV RDI,[RCX+enter]; MOV RSI,RCX; CMP RDI,RBX;
+    ///   … MOV RBX,[RSI+hide+8]; MOV RDI,[RSI+hide]; CMP RDI,RBX  ; vector<CLayer*>
+    /// ```
+    ///
+    /// All-or-nothing: `lane_cover_layout()` stays `None` on any miss and
+    /// the touch lane drag stays inert.
+    fn derive_lane_cover(&mut self) {
+        const TAG: &str = "lane_cover";
+        let Some(update) = self.get_address("cover_actor_update") else {
+            return log_warn!("  [-] {} -- cover_actor_update unresolved", TAG);
+        };
+        let Some(vt) = self.find_vtable_by_rtti(".?AVCoverActor@dance@sequence@@", TAG) else {
+            return;
+        };
+        let slot = |i: usize| {
+            self.module_slice(unsafe { vt.add(i * 8) }, 8)
+                .map(|b| usize::from_le_bytes(b.try_into().unwrap_or([0; 8])) as *const u8)
+        };
+        let (Some(term), Some(upd), Some(msg)) = (slot(5), slot(6), slot(8)) else {
+            return log_warn!("  [-] {} -- vtable unreadable", TAG);
+        };
+        if upd != update {
+            return log_warn!("  [-] {} -- vtable slot 6 is not cover_actor_update", TAG);
+        }
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+        let one = |code: *const u8, len: usize, pat: &str| -> Option<*const u8> {
+            self.module_slice(code, len)?;
+            match scan_pattern_all(code, len, pat).as_slice() {
+                [hit] => Some(hit.address),
+                _ => None,
+            }
+        };
+        let field = |v: usize| (0x60..0x200).contains(&v);
+        let active = rd32(unsafe { update.add(8) });
+        let owner = one(
+            update,
+            0x1C0,
+            "4C 8B 9B ?? ?? 00 00 4C 8B 0D ?? ?? ?? ?? 49 63 03",
+        )
+        .map(|p| rd32(unsafe { p.add(3) }));
+        let send = one(
+            update,
+            0x1C0,
+            "45 33 C9 BA 41 10 00 00 48 8B CB 45 8D 41 01 E8",
+        )
+        .map(|p| unsafe { decode_call_rel32(p.add(15)) });
+        let (Some(owner), Some(send)) = (owner, send) else {
+            return log_warn!(
+                "  [-] {} -- onUpdate owner read / 0x1041 send not found",
+                TAG
+            );
+        };
+        let sends = scan_pattern_all(update, 0x1C0, "E8 ?? ?? ?? ??")
+            .iter()
+            .filter(|h| unsafe { decode_call_rel32(h.address) } == send)
+            .count();
+        if !field(active) || !field(owner) || sends != 3 || self.module_slice(send, 0x40).is_none()
+        {
+            return log_warn!(
+                "  [-] {} -- onUpdate out of shape (active 0x{:X}, owner 0x{:X}, {} sends)",
+                TAG,
+                active,
+                owner,
+                sends
+            );
+        }
+        let kind = one(
+            msg,
+            0x100,
+            "8B 86 ?? ?? 00 00 8B D7 85 C0 74 ?? FF C8 74 ?? FF C8 75 ?? 48 8B 03 48 8B CB FF 90 F0 02 00 00",
+        )
+        .map(|p| rd32(unsafe { p.add(2) }));
+        let msg_owner = one(msg, 0x40, "48 8B 81 ?? ?? 00 00").map(|p| rd32(unsafe { p.add(3) }));
+        let visible =
+            one(msg, 0x120, "40 38 BE ?? ?? 00 00 0F 84").map(|p| rd32(unsafe { p.add(3) }));
+        let shape = one(msg, 0x100, "81 ED 40 10 00 00 0F 84").is_some()
+            && one(msg, 0x140, "83 F9 01 75 03 41 F7 DC 41 03 D4").is_some();
+        let (Some(kind), Some(visible)) = (kind, visible) else {
+            return log_warn!(
+                "  [-] {} -- onReceiveMessage kind / visible read not found",
+                TAG
+            );
+        };
+        if !shape || msg_owner != Some(owner) || !field(kind) || !field(visible) {
+            return log_warn!(
+                "  [-] {} -- onReceiveMessage out of shape (kind 0x{:X}, visible 0x{:X}, owner {:?})",
+                TAG,
+                kind,
+                visible,
+                msg_owner
+            );
+        }
+        let enter = one(
+            term,
+            0x50,
+            "48 8B 99 ?? ?? 00 00 48 8B B9 ?? ?? 00 00 48 8B F1 48 3B FB",
+        )
+        .map(|p| (rd32(unsafe { p.add(10) }), rd32(unsafe { p.add(3) })));
+        let hide = one(
+            term,
+            0x50,
+            "48 8B 9E ?? ?? 00 00 48 8B BE ?? ?? 00 00 48 3B FB",
+        )
+        .map(|p| (rd32(unsafe { p.add(10) }), rd32(unsafe { p.add(3) })));
+        let (Some((enter, enter_end)), Some((hide, hide_end))) = (enter, hide) else {
+            return log_warn!("  [-] {} -- onTerminate layer vectors not found", TAG);
+        };
+        if enter_end != enter + 8 || hide_end != hide + 8 || !field(enter) || !field(hide) {
+            return log_warn!(
+                "  [-] {} -- layer vectors out of shape (hide 0x{:X}, enter 0x{:X})",
+                TAG,
+                hide,
+                enter
+            );
+        }
+        let base = self.base as usize;
+        self.resolved.insert("lane_cover_vtable".into(), vt);
+        self.resolved.insert("lane_cover_send_message".into(), send);
+        log_info!(
+            "  [+] lane_cover_vtable (RTTI) @ +0x{:X}, lane_cover_send_message (derived) @ +0x{:X}",
+            vt as usize - base,
+            send as usize - base
+        );
+        self.publish_value("lane_cover_owner_offset", owner);
+        self.publish_value("lane_cover_kind_offset", kind);
+        self.publish_value("lane_cover_visible_offset", visible);
+        self.publish_value("lane_cover_active_offset", active);
+        self.publish_value("lane_cover_hide_layers_offset", hide);
+        self.publish_value("lane_cover_enter_layers_offset", enter);
+    }
+
+    /// The lane cover actor (see `derive_lane_cover`), or `None`.
+    pub fn lane_cover_layout(&self) -> Option<LaneCoverLayout> {
+        Some(LaneCoverLayout {
+            update: self.get_address("cover_actor_update")? as usize,
+            vtable: self.get_address("lane_cover_vtable")? as usize,
+            send_message: self.get_address("lane_cover_send_message")? as usize,
+            owner: self.published_value("lane_cover_owner_offset")?,
+            kind: self.published_value("lane_cover_kind_offset")?,
+            visible: self.published_value("lane_cover_visible_offset")?,
+            active: self.published_value("lane_cover_active_offset")?,
+            hide_layers: self.published_value("lane_cover_hide_layers_offset")?,
+            enter_layers: self.published_value("lane_cover_enter_layers_offset")?,
         })
     }
 

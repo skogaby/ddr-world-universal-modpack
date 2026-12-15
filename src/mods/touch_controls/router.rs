@@ -31,8 +31,9 @@
 //!    behind the open menu leaves the menu's contacts live.
 //!    **While the ark's operator (TEST) menu runs** (any scene, polled per
 //!    frame from `services::cabinet`) only its touch buttons
-//!    ([`Operator`], R68 / R84: the SMX menu-button clusters) and the menu's
-//!    rows (R85; a contact off the buttons that begins on a row) act: a
+//!    ([`Operator`], R68 / R84: the SMX menu-button clusters), the menu's
+//!    rows (R85) and its button hint lines (R91; a contact off the buttons
+//!    that begins on a row or a hint) act: a
 //!    contact that begins on one presses it on its Tap, every other touch is
 //!    ignored, and the hot corners, the touch pads and the
 //!    controllers are off. The menu's start and end orphan every contact
@@ -163,6 +164,10 @@ struct RouterState {
     operator: Operator,
     /// The ark's operator (TEST) menu runs (as of the last frame).
     operator_on: bool,
+    /// The contact (and its epoch) a DragEnd just closed: the recognizer
+    /// may follow that DragEnd with the same contact's Swipe (a dragged
+    /// contact that was also a swipe; gameplay's lane drags, R94).
+    drag_ended: Option<(u32, u64)>,
 }
 
 impl RouterState {
@@ -194,6 +199,7 @@ impl RouterState {
             zones: Zones::FULL,
             operator: Operator::new(),
             operator_on: false,
+            drag_ended: None,
         }
     }
 
@@ -294,6 +300,7 @@ impl RouterState {
             c.reset();
         }
         self.contacts.clear();
+        self.drag_ended = None;
         self.queue.clear();
         self.active = None;
         self.widgets.clear();
@@ -513,15 +520,24 @@ fn route(st: &mut RouterState, ev: &TouchEvent) -> (Claim, bool) {
 /// menu toggle, while gated, or was not admitted). Closing events drop the
 /// contact.
 fn live_event(st: &mut RouterState, ev: &TouchEvent) -> bool {
+    // A Swipe right after its own contact's DragEnd (the recognizer emits
+    // them back to back) belongs to that closed contact.
+    let drag_ended = st.drag_ended.take();
     let Some(contact) = ev.contact() else {
         return true;
     };
     let Some(i) = st.contacts.iter().position(|l| l.contact == contact) else {
-        return false;
+        return match (ev, drag_ended) {
+            (TouchEvent::Swipe { .. }, Some((c, epoch))) if c == contact => epoch == st.epoch,
+            _ => false,
+        };
     };
     let live_epoch = st.contacts.get(i).map(|l| l.epoch);
     if closes(ev) {
         st.contacts.swap_remove(i);
+        if let (TouchEvent::DragEnd { .. }, Some(epoch)) = (ev, live_epoch) {
+            st.drag_ended = Some((contact, epoch));
+        }
     }
     live_epoch == Some(st.epoch)
 }

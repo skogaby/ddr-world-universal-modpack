@@ -66,12 +66,13 @@
 //!   either upper hot corner (`corner`, R33 / R71) toggles it in any scene.
 //!   While the ark's operator (TEST) menu runs (`services::cabinet`'s
 //!   `arkGetCurrentMode` = 4, any scene) only `controllers::operator`'s
-//!   buttons (R68 / R84: the SMX overlay's menu-button cluster) and the
-//!   menu's own rows (R85, `services::ark_test_menu`) act: corners, pads and
-//!   controllers are off.
-//! - `pad` — the per-side touch pad (R70 / R80: the SMX overlay's pinpad —
-//!   0–9 / 00 / blank — and INSERT CARD, shared geometry `smx_layout` and
-//!   art, the PIN step's CLEAR / CANCEL, optional arrows), toggled by the lower
+//!   buttons (R68 / R84: the SMX overlay's menu-button cluster), the
+//!   menu's own rows (R85 / R90, `services::ark_test_menu`) and its button
+//!   hint lines (R91) act: corners, pads and controllers are off.
+//! - `pad` — the per-side touch pad (R70 / R80 / R92: the SMX overlay's set —
+//!   HIDE OVERLAY, INSERT CARD, the pinpad 0–9 / 00 / blank — shared geometry
+//!   `smx_layout` and art, the PIN step's CLEAR / CANCEL, optional arrows),
+//!   toggled by the lower
 //!   hot corners, auto-shown on PIN steps, private (R41; + pure
 //!   `pad_logic`). Operator keys `p1card` / `p2card` (else the
 //!   `smx_hardware` ones), `pin_pad_shuffle`, `pad_arrows`.
@@ -80,7 +81,7 @@
 //!   `training-mode` is enabled (+ pure `training_pad_logic`).
 //! - `controllers` — the `Controller` trait; in the router's selection
 //!   order `gameplay` (R30–R32 swipes / double-taps; the opt-in lane-cover
-//!   gestures), `advance` (R20),
+//!   drag / toggle, R94 via `services::lane_cover`), `advance` (R20),
 //!   `results` (R57), `entry` (R60–R66, R72, R73: e-amusement entry, the
 //!   PIN step, dancer name / region), `mode_select` (R55; hands a payment
 //!   window to `payment`, R67 / R74), `language` (R56), `song_select`
@@ -136,9 +137,9 @@ use std::sync::{Arc, Mutex};
 
 use crate::mods::mod_trait::{mod_enabled_in_config, Mod, ModContext};
 use crate::mods::{config as mod_config, mod_menu, quick_logout, smx_hardware};
-use crate::services::ark_test_menu;
 use crate::services::input_manager::{self, OperatorInput};
 use crate::services::touch_input::{self, GestureParams};
+use crate::services::{ark_test_menu, lane_cover};
 use crate::services::{cabinet, scene_manager};
 use crate::types::scenes::scene;
 use crate::{log_info, log_warn};
@@ -186,8 +187,9 @@ pub fn gameplay_gestures() -> bool {
     GAMEPLAY_GESTURES.load(Ordering::Acquire)
 }
 
-/// "Lane Cover Gestures" (sweep G-P2-6, opt-in): vertical swipes and
-/// two-finger taps move / toggle the lane cover during a song.
+/// "Lane Cover Gestures" (sweep G-P2-6, R94, opt-in): during a song a
+/// vertical drag puts the lane cover's edge under the finger, a two-finger
+/// tap shows / hides it.
 pub fn gameplay_lane_gestures() -> bool {
     GAMEPLAY_LANE_GESTURES.load(Ordering::Acquire)
 }
@@ -334,7 +336,7 @@ fn register_menu_rows(s: &TouchSettings) {
     on_off(
         MENU_ROW_KEYS[7],
         "Lane Cover Gestures",
-        "During a song: swipe up / down moves the lane cover, a two-finger tap (or right click) shows / hides it.",
+        "During a song: drag up / down on your half to put the lane cover's edge under your finger; a two-finger tap (or right click) shows / hides it.",
         s.gameplay_lane_gestures,
         |s, v| s.gameplay_lane_gestures = v,
     );
@@ -471,6 +473,7 @@ impl Mod for TouchControlsMod {
     fn init(&mut self, ctx: &ModContext) -> bool {
         semantic::init(ctx.signatures);
         ark_test_menu::init(ctx.signatures);
+        lane_cover::init(ctx.signatures);
         true
     }
 
@@ -506,6 +509,7 @@ impl Mod for TouchControlsMod {
         input_manager::request_pinpad_injection();
         input_manager::request_operator_injection();
         ark_test_menu::request();
+        lane_cover::request();
         router::activate(pad_cfg);
         diagnostics::configure(s.debug_outlines, s.debug_tap_log, s.afp_inspector);
         feedback::activate(s.feedback, s.cursor);
@@ -531,6 +535,7 @@ impl Mod for TouchControlsMod {
         OPERATOR_ACTIONS.store(false, Ordering::Release);
         router::deactivate();
         ark_test_menu::release();
+        lane_cover::release();
         diagnostics::shutdown();
         feedback::shutdown();
         widgets::shutdown();

@@ -12,8 +12,13 @@
 //!   behind the selection when the row was not current (only once the
 //!   selection landed exactly on that row);
 //! - a tap on a tab header (R82) jumps straight to that tab: the tab row is
-//!   selected when needed, then LEFT / RIGHT walk the tab cursor from the
-//!   live tab ([`options_logic::tab_steps`]). The headers are the form
+//!   selected when needed, then (R93) the tab cursor is moved onto the tab
+//!   with one call of the game's `move_cursor` (the executor's
+//!   `OptionTabJump`; the tab's own update then runs the tab filter once,
+//!   so no intermediate tab shows); when that is unavailable or refused,
+//!   LEFT / RIGHT walk the tab cursor from the live tab
+//!   ([`options_logic::tab_steps`]). The stock tab sound is not played by
+//!   the direct move. The headers are the form
 //!   layer's `<prefix>/tab_usr/tab<N>_usr/base_usr` clips and the live tab
 //!   is the game's tab value, both from `custom_options`' tab-filter pass
 //!   ([`custom_options::filter_hook::tab_strip`], per player side; a strip
@@ -293,9 +298,11 @@ impl OptionsOverlay {
         trace(format_args!("back (P{} pinpad 7)", side + 1));
     }
 
-    /// A tab header tap (R82): select the tab row when needed, then walk
-    /// the tab cursor `steps` (+ = RIGHT) behind it. Refused while the
-    /// form's side still has a press in flight (the live tab would be stale).
+    /// A tab header tap (R82 / R93): select the tab row when needed, then
+    /// move the tab cursor onto `tab` behind it — directly, or `steps`
+    /// (+ = RIGHT) presses. Refused while the form's side still has a
+    /// press in flight (the live tab would be stale, and a press landing
+    /// after the jump would move one tab further).
     #[allow(clippy::too_many_arguments)]
     fn tab_jump(
         &mut self,
@@ -303,7 +310,7 @@ impl OptionsOverlay {
         form: usize,
         index: usize,
         select: bool,
-        steps: i32,
+        (tab, steps): (u32, i32),
         ctx: &FrameContext,
         out: &mut ActuationQueue,
     ) {
@@ -326,14 +333,28 @@ impl OptionsOverlay {
             MenuButton::Left
         };
         let count = steps.unsigned_abs().min(TAB_COUNT as u32);
-        let walk = if count == 1 {
-            ActuationCmd::MenuPulse { side, button }
-        } else {
-            ActuationCmd::MenuSteps {
+        let tab_node = lf
+            .form
+            .rows
+            .iter()
+            .position(|r| r.index == index && r.kind == RowKind::Tab)
+            .and_then(|i| lf.nodes.get(i).copied());
+        let direct = ui_tree::option_tab_jump_available()
+            .then_some(tab_node)
+            .flatten();
+        let walk = match direct {
+            Some(node) => ActuationCmd::OptionTabJump {
+                tab: node,
+                side,
+                target: tab,
+                walk: steps.signum() * count as i32,
+            },
+            None if count == 1 => ActuationCmd::MenuPulse { side, button },
+            None => ActuationCmd::MenuSteps {
                 side,
                 button,
                 count,
-            }
+            },
         };
         match select_row(lf, index, select, out) {
             Some(Some(id)) => {
@@ -349,11 +370,15 @@ impl OptionsOverlay {
             }
         }
         trace(format_args!(
-            "P{} tab {} -> {:?} x{}",
+            "P{} tab {} -> {} ({})",
             side + 1,
             lf.form.active_tab.unwrap_or(0),
-            button,
-            count
+            tab,
+            if direct.is_some() {
+                "direct".to_string()
+            } else {
+                format!("{:?} x{}", button, count)
+            }
         ));
     }
 
@@ -414,8 +439,9 @@ impl OptionsOverlay {
                 form,
                 index,
                 select,
+                tab,
                 steps,
-            } => return self.tab_jump(&live, form, index, select, steps, ctx, out),
+            } => return self.tab_jump(&live, form, index, select, (tab, steps), ctx, out),
         };
         let Some(lf) = live.get(form) else {
             return;

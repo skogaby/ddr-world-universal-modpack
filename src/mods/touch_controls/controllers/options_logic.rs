@@ -10,10 +10,13 @@
 //!   - a tab header (R82; [`Form::tabs`], the form layer's
 //!     `<prefix>/tab_usr/tab<N>_usr/base_usr` clips, known while
 //!     `custom_options`' tab filter has seen the form) → straight to that
-//!     tab: select the tab row when it is not current, then [`tab_steps`]
-//!     LEFT / RIGHT presses from the live tab (the tab cursor's own ±1
-//!     step — `OptionTab::handleInput` → `move_cursor`; straight across,
-//!     never relying on its wrap);
+//!     tab: select the tab row when it is not current, then the tab cursor
+//!     moves there — directly (R93: one `move_cursor` call of
+//!     [`cursor_jump_steps`] enabled slots, planned from the live cursor
+//!     when it runs) or, as the fallback, [`tab_steps`] LEFT / RIGHT
+//!     presses from the live tab (the tab cursor's own ±1 step —
+//!     `OptionTab::handleInput` → `move_cursor`; straight across, never
+//!     relying on its wrap);
 //!   - the tab row elsewhere → select it (headers known), else the old
 //!     START = next tab, selecting the row first when it is not current;
 //!   - a value row: the value area is the row's right part (from
@@ -98,6 +101,30 @@ pub fn tab_steps(current: u32, target: u32) -> i32 {
     i32::try_from(target).unwrap_or(0) - i32::try_from(current).unwrap_or(0)
 }
 
+/// The one `move_cursor(cursor, steps)` call that moves a tab cursor from
+/// slot `index` onto the slot holding tab `target` (R93): `slots` are the
+/// cursor's `(enabled, value)` pairs in order. `move_cursor` walks |steps|
+/// **enabled** slots, so the count skips disabled ones; the move goes
+/// straight across (no wrap). `Some(0)` when already there; `None` when
+/// no enabled slot holds `target` or `index` is out of range.
+pub fn cursor_jump_steps(index: usize, slots: &[(bool, i32)], target: i32) -> Option<i32> {
+    if index >= slots.len() {
+        return None;
+    }
+    let j = slots.iter().position(|&(on, v)| on && v == target)?;
+    let enabled = |r: std::ops::Range<usize>| {
+        slots
+            .get(r)
+            .map_or(0, |s| s.iter().filter(|(on, _)| *on).count())
+    };
+    let n = if j >= index {
+        i32::try_from(enabled(index + 1..j + 1)).ok()?
+    } else {
+        -i32::try_from(enabled(j..index)).ok()?
+    };
+    Some(n)
+}
+
 /// Whether `header` can be one of `form`'s tab headers: finite, non-empty,
 /// on the canvas, on the form's screen half and near its row grid.
 pub fn plausible_header(form_area: Area, header: Area) -> bool {
@@ -155,12 +182,14 @@ pub enum OptionTap {
         index: usize,
         select: bool,
     },
-    /// Straight to a tab: select tab row `index` when `select`, then
-    /// `steps` LEFT (−) / RIGHT (+) presses.
+    /// Straight to tab `tab`: select tab row `index` when `select`, then
+    /// move the cursor there (R93), or `steps` LEFT (−) / RIGHT (+)
+    /// presses from the live tab as the fallback.
     TabJump {
         form: usize,
         index: usize,
         select: bool,
+        tab: u32,
         steps: i32,
     },
     /// On a form, on nothing that acts.
@@ -217,6 +246,7 @@ pub fn plan_tap(forms: &[Form], at: (f64, f64)) -> OptionTap {
                 form,
                 index: row.index,
                 select,
+                tab,
                 steps,
             },
         };
@@ -398,6 +428,7 @@ mod tests {
                 form: 0,
                 index: 0,
                 select: true,
+                tab: 4,
                 steps: 3
             }
         );
@@ -409,6 +440,7 @@ mod tests {
                 form: 0,
                 index: 0,
                 select: false,
+                tab: 2,
                 steps: -4
             }
         );
@@ -442,6 +474,28 @@ mod tests {
         assert_eq!(tab_steps(1, 6), 5);
         assert_eq!(tab_steps(6, 1), -5);
         assert_eq!(tab_steps(4, 4), 0);
+    }
+
+    #[test]
+    fn cursor_jump_counts_enabled_slots_straight_across() {
+        let all: Vec<(bool, i32)> = (1..=6).map(|v| (true, v)).collect();
+        assert_eq!(cursor_jump_steps(0, &all, 5), Some(4));
+        assert_eq!(cursor_jump_steps(5, &all, 1), Some(-5));
+        assert_eq!(cursor_jump_steps(2, &all, 3), Some(0));
+        assert_eq!(cursor_jump_steps(0, &all, 6), Some(5), "the Mods tab");
+        // A disabled slot between is not counted (move_cursor skips it).
+        let mut gap = all.clone();
+        gap[2].0 = false;
+        assert_eq!(cursor_jump_steps(0, &gap, 5), Some(3));
+        assert_eq!(cursor_jump_steps(5, &gap, 2), Some(-3));
+        // A disabled target, a missing value, a bad index: no jump.
+        assert_eq!(cursor_jump_steps(0, &gap, 3), None);
+        assert_eq!(cursor_jump_steps(0, &all, 7), None);
+        assert_eq!(cursor_jump_steps(6, &all, 1), None);
+        assert_eq!(cursor_jump_steps(0, &[], 1), None);
+        // Duplicated values: the first enabled slot holding it.
+        let dup = [(true, 1), (false, 2), (true, 2), (true, 2)];
+        assert_eq!(cursor_jump_steps(0, &dup, 2), Some(1));
     }
 
     #[test]

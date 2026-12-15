@@ -28,6 +28,8 @@ pub const KEY_BLANK: [f32; 4] = [0.765625, 0.726368, 0.953125, 0.845771];
 pub const UTIL_CARD: [f32; 4] = [0.0, 0.848259, 0.46875, 0.922886];
 pub const UTIL_HIDE: [f32; 4] = [0.472656, 0.848259, 0.941406, 0.922886];
 pub const UTIL_SHOW: [f32; 4] = [0.0, 0.925373, 0.46875, 1.0];
+pub const UTIL_CLEAR: [f32; 4] = [0.507812, 0.0, 0.976562, 0.0746269];
+pub const UTIL_CANCEL: [f32; 4] = [0.507812, 0.0771144, 0.976562, 0.151741];
 
 /// Pinpad key cells indexed by the 10-key buffer index
 /// (0..=9 digits, 10 = "00", 11 = the blank decimal key).

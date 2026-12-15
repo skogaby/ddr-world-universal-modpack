@@ -181,6 +181,12 @@
 //!   the TEST menu's property-tree state (current node, items, cursor) read
 //!   and its cursor written on the ark thread (an `input_manager` ark-frame
 //!   hook). Touch controls' tappable operator rows.
+//!
+//! - **lane_cover** — The ONE owner of the detour on `CoverActor::onUpdate`
+//!   (the lane cover): publishes each player's cover state and moves the
+//!   cover to a finger target through the game's own `node_send_message
+//!   (0x1041)` inside the actor's update. Touch controls' lane drag (R94);
+//!   pure half `lane_cover_logic`.
 
 pub mod afp_patcher;
 pub mod analyze_hook;
@@ -210,6 +216,8 @@ pub mod hud_layout_hooks;
 pub mod ident_override;
 pub mod input_manager;
 pub mod judge_hook;
+pub mod lane_cover;
+pub mod lane_cover_logic;
 pub mod menu_pacing;
 pub mod mfplat_vih_fix;
 pub mod movie_policy;

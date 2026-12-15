@@ -139,6 +139,8 @@ pub struct Context {
     pub payment: Option<crate::core::signatures::PaymentWindowLayout>,
     /// The e-amusement entry windows (`derive_eam_entry`).
     pub eam: Option<crate::core::signatures::EamEntryLayout>,
+    /// The options tab's cursor (`derive_option_tab_cursor`).
+    pub option_tab: Option<crate::core::signatures::OptionTabCursorLayout>,
 }
 
 /// GridPanel scroll-follow field offsets (`SignatureStore::

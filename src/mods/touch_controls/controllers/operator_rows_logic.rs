@@ -1006,13 +1006,18 @@ mod tests {
 
     #[test]
     fn pages_write_and_choices_do_not_move() {
-        let items = vec![item("MAX STAGE", 31.0, 20.0, "value"), item("EXIT", 31.0, 34.0, "exit")];
+        let items = vec![
+            item("MAX STAGE", 31.0, 20.0, "value"),
+            item("EXIT", 31.0, 34.0, "exit"),
+        ];
         let d = vec![
             drawn("MAX STAGE", 31.0, 20.0, 5.4, RED),
             drawn("EXIT", 31.0, 34.0, 2.4, WHITE),
         ];
         let r = rows(Screen::Write, &items, Some(&d));
-        assert!(r.iter().all(|x| move_how(Screen::Write, x) == MoveHow::Write));
+        assert!(r
+            .iter()
+            .all(|x| move_how(Screen::Write, x) == MoveHow::Write));
         let yes = Row {
             target: Target::Yes,
             rect: (0.0, 0.0, 1.0, 1.0),

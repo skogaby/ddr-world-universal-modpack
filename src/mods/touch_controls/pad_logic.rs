@@ -1,26 +1,30 @@
-//! The per-side touch pad, pure part (design R70 / R80, R63's PIN keys,
-//! R41 / E4; sweep G-P0-2 / G-P2-11, §4.3, §4.7): key ids, the key → action
+//! The per-side touch pad, pure part (design R70 / R80 / R92, R63's PIN
+//! keys, R41 / E4; sweep G-P0-2 / G-P2-11, §4.3, §4.7): key ids, the key → action
 //! table, the layout (with the optional digit shuffle and the optional
 //! menu-arrow cluster), the show / hide state machine (manual toggle by the
 //! lower hot corner, auto-show on the side's PIN step), the privacy tail and
 //! the per-side action pacing.
 //!
-//! **Keys.** 0–9, 00 and the blank decimal key (pinpad 11, as the SMX
-//! overlay sends it) always; INSERT CARD outside PIN steps when the side has
-//! a card id; CLEAR (LEFT) and CANCEL (START + RIGHT on one poll) on the
-//! side's PIN step only; U / D / L / R / START behind the operator's
-//! `pad_arrows` key.
+//! **Keys (R92: the SMX overlay's full set).** HIDE OVERLAY (hides this
+//! side's pad, as the lower hot corner does), INSERT CARD when the side has
+//! a card id, 0–9, 00 and the blank decimal key (pinpad 11, as the SMX
+//! overlay sends it) always; CLEAR (LEFT) and CANCEL (START + RIGHT on one
+//! poll) on the side's PIN step only; U / D / L / R / START behind the
+//! operator's `pad_arrows` key.
 //!
-//! **Layout (R80).** The SMX overlay's own button model
+//! **Layout (R80 / R92).** The SMX overlay's own button model
 //! ([`super::smx_layout`], `smx_hardware::overlay_model` — shared, not
-//! copied): the keypad and INSERT CARD take that side's SMX pinpad / card
-//! button rects at the SMX overlay scale (about the same top-corner
-//! anchors), so the touch pad is the SMX pinpad, key for key. The layout
-//! never moves (no PIN-step shift). On a PIN step CLEAR and CANCEL continue
-//! the SMX top stack downward: card-sized buttons on the pinpad column, one
-//! stack gap below the pinpad (with the operator's arrows on, CANCEL meets
-//! the menu-nav cluster above ~145 % scale). The arrow cluster sits on the SMX menu-nav
-//! centres (bottom-corner anchored; the diamonds as [`ARROW_CELL`] squares).
+//! copied), one column stack at the SMX overlay scale (about the same
+//! top-corner anchors): HIDE OVERLAY and INSERT CARD on that side's SMX
+//! toggle / card rects, the keypad on its SMX pinpad rects — so with a card
+//! the touch pad is the SMX overlay, key for key. Without a card the pinpad
+//! moves up into the card's slot (the SMX overlay keeps the gap; the pad
+//! never shows one). A PIN step never moves anything: CLEAR and CANCEL
+//! continue the stack downward, card-sized on the column, one stack gap
+//! apart (with the operator's arrows on and a card, CANCEL meets the
+//! menu-nav cluster above ~145 % scale). Every gap of the column is the SMX
+//! stack gap. The arrow cluster sits on the SMX menu-nav centres
+//! (bottom-corner anchored; the diamonds as [`ARROW_CELL`] squares).
 //!
 //! **Show / hide.** Visible = pads allowed in this scene (not gameplay) and
 //! the side not suppressed (its SMX overlay pinpad shown, or a bot side)
@@ -76,6 +80,8 @@ pub enum PadKey {
     Left,
     Right,
     Start,
+    /// HIDE OVERLAY: hides this side's pad.
+    Hide,
 }
 
 impl PadKey {
@@ -92,6 +98,7 @@ impl PadKey {
             PadKey::Right => 17,
             PadKey::Start => 18,
             PadKey::Decimal => 19,
+            PadKey::Hide => 20,
         }
     }
 
@@ -108,6 +115,7 @@ impl PadKey {
             17 => PadKey::Right,
             18 => PadKey::Start,
             19 => PadKey::Decimal,
+            20 => PadKey::Hide,
             _ => return None,
         })
     }
@@ -148,6 +156,8 @@ pub enum PadAction {
     Menu(PadButton),
     /// Two menu buttons on the same poll.
     Combo(PadButton, PadButton),
+    /// Hide this side's pad (local, never injected).
+    Hide,
 }
 
 /// R70 / R63 / §4.3: the key → action table.
@@ -164,6 +174,7 @@ pub fn action(key: PadKey) -> PadAction {
         PadKey::Left => PadAction::Menu(PadButton::Left),
         PadKey::Right => PadAction::Menu(PadButton::Right),
         PadKey::Start => PadAction::Menu(PadButton::Start),
+        PadKey::Hide => PadAction::Hide,
     }
 }
 
@@ -198,7 +209,7 @@ pub fn scale_of_pct(pct: i32) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PadView {
     pub side: usize,
-    /// The side's PIN step is active (CLEAR / CANCEL instead of INSERT CARD).
+    /// The side's PIN step is active (CLEAR / CANCEL).
     pub pin: bool,
     /// The side has a card id (INSERT CARD).
     pub has_card: bool,
@@ -249,50 +260,57 @@ pub fn layout(view: &PadView) -> Vec<(PadKey, Rect)> {
         .into_iter()
         .filter(|b| b.player == side)
         .collect();
-    let mut out = Vec::with_capacity(20);
-    let mut card: Option<&smx::Button> = None;
-    // The pinpad's lowest authored edge (the stack continues below it).
-    let mut pinpad_bottom: Option<f32> = None;
-    for b in &buttons {
-        match b.kind {
-            ButtonKind::Pinpad(k) => {
-                let key = match k {
-                    0..=9 => {
-                        let cell = FIXED_DIGITS.iter().position(|d| *d == k);
-                        let digit = cell.and_then(|i| view.digits.get(i)).copied();
-                        PadKey::Digit(digit.unwrap_or(k))
-                    }
-                    10 => PadKey::DoubleZero,
-                    _ => PadKey::Decimal,
-                };
-                out.push((key, smx_button_rect(b, s)));
-                let bottom = b.cy + b.h / 2.0;
-                pinpad_bottom = Some(pinpad_bottom.map_or(bottom, |p: f32| p.max(bottom)));
-            }
-            ButtonKind::CardIn => card = Some(b),
-            ButtonKind::Menu(_) | ButtonKind::Visibility => {}
-        }
+    let mut out = Vec::with_capacity(21);
+    let find = |kind: ButtonKind| buttons.iter().find(|b| b.kind == kind);
+    let (Some(toggle), Some(card)) = (find(ButtonKind::Visibility), find(ButtonKind::CardIn))
+    else {
+        return out;
+    };
+    out.push((PadKey::Hide, smx_button_rect(toggle, s)));
+    if view.has_card {
+        out.push((PadKey::InsertCard, smx_button_rect(card, s)));
     }
-    if let Some(c) = card {
-        if view.pin {
-            // The gap the SMX stack keeps between the card and the pinpad.
-            let pinpad_top = buttons
-                .iter()
-                .filter(|b| matches!(b.kind, ButtonKind::Pinpad(_)))
-                .map(|b| b.cy - b.h / 2.0)
-                .fold(f32::INFINITY, f32::min);
-            let gap = (pinpad_top - (c.cy + c.h / 2.0)).max(0.0);
-            if let Some(bottom) = pinpad_bottom {
-                let clear_cy = bottom + gap + c.h / 2.0;
-                let cancel_cy = clear_cy + c.h + gap;
-                out.push((PadKey::Clear, scaled(c.anchor, c.cx, clear_cy, c.w, c.h, s)));
-                out.push((
-                    PadKey::Cancel,
-                    scaled(c.anchor, c.cx, cancel_cy, c.w, c.h, s),
-                ));
+    // Without a card the pinpad takes the card's slot (authored px).
+    let lift = if view.has_card {
+        0.0
+    } else {
+        card.cy - toggle.cy
+    };
+    let pinpad = || {
+        buttons
+            .iter()
+            .filter(|b| matches!(b.kind, ButtonKind::Pinpad(_)))
+    };
+    for b in pinpad() {
+        let ButtonKind::Pinpad(k) = b.kind else {
+            continue;
+        };
+        let key = match k {
+            0..=9 => {
+                let cell = FIXED_DIGITS.iter().position(|d| *d == k);
+                let digit = cell.and_then(|i| view.digits.get(i)).copied();
+                PadKey::Digit(digit.unwrap_or(k))
             }
-        } else if view.has_card {
-            out.push((PadKey::InsertCard, smx_button_rect(c, s)));
+            10 => PadKey::DoubleZero,
+            _ => PadKey::Decimal,
+        };
+        out.push((key, scaled(b.anchor, b.cx, b.cy - lift, b.w, b.h, s)));
+    }
+    if view.pin {
+        // The gap the SMX stack keeps between the card and the pinpad.
+        let pinpad_top = pinpad()
+            .map(|b| b.cy - b.h / 2.0)
+            .fold(f32::INFINITY, f32::min);
+        let pinpad_bottom = pinpad()
+            .map(|b| b.cy + b.h / 2.0)
+            .fold(f32::NEG_INFINITY, f32::max);
+        let gap = (pinpad_top - (card.cy + card.h / 2.0)).max(0.0);
+        if pinpad_bottom.is_finite() {
+            let clear_cy = pinpad_bottom - lift + gap + card.h / 2.0;
+            let cancel_cy = clear_cy + card.h + gap;
+            let at = |cy: f32| scaled(card.anchor, card.cx, cy, card.w, card.h, s);
+            out.push((PadKey::Clear, at(clear_cy)));
+            out.push((PadKey::Cancel, at(cancel_cy)));
         }
     }
     if view.arrows {
@@ -471,7 +489,8 @@ impl ActionPacer {
 mod tests {
     use super::*;
 
-    const ALL_KEYS: [PadKey; 20] = [
+    const ALL_KEYS: [PadKey; 21] = [
+        PadKey::Hide,
         PadKey::Digit(0),
         PadKey::Digit(1),
         PadKey::Digit(2),
@@ -543,7 +562,7 @@ mod tests {
         }
         assert_eq!(decode_id(0), None);
         assert_eq!(decode_id(7), None);
-        assert_eq!(decode_id(PAD_ID_BASE + 20), None);
+        assert_eq!(decode_id(PAD_ID_BASE + 21), None);
         assert_eq!(decode_id(PAD_ID_BASE + 0x200), None);
         assert_ne!(
             widget_id(0, PadKey::Digit(1)),
@@ -571,6 +590,7 @@ mod tests {
         assert_eq!(action(PadKey::Left), PadAction::Menu(PadButton::Left));
         assert_eq!(action(PadKey::Right), PadAction::Menu(PadButton::Right));
         assert_eq!(action(PadKey::Start), PadAction::Menu(PadButton::Start));
+        assert_eq!(action(PadKey::Hide), PadAction::Hide);
     }
 
     #[test]
@@ -608,6 +628,7 @@ mod tests {
                         ButtonKind::Pinpad(10) => PadKey::DoubleZero,
                         ButtonKind::Pinpad(_) => PadKey::Decimal,
                         ButtonKind::CardIn => PadKey::InsertCard,
+                        ButtonKind::Visibility => PadKey::Hide,
                         _ => continue,
                     };
                     assert!(
@@ -616,7 +637,8 @@ mod tests {
                     );
                     matched += 1;
                 }
-                assert_eq!(matched, 13);
+                assert_eq!(matched, 14);
+                assert_eq!(l.len(), 14);
             }
         }
         // Authored size: 30 px keys, the 120 × 30 card button.
@@ -625,6 +647,8 @@ mod tests {
         assert!(((k.2 - k.0) - 30.0).abs() < 1e-3 && ((k.3 - k.1) - 30.0).abs() < 1e-3);
         let c = at(&l, PadKey::InsertCard);
         assert!(((c.2 - c.0) - 120.0).abs() < 1e-3 && ((c.3 - c.1) - 30.0).abs() < 1e-3);
+        let h = at(&l, PadKey::Hide);
+        assert!(((h.2 - h.0) - 120.0).abs() < 1e-3 && ((h.3 - h.1) - 30.0).abs() < 1e-3);
         assert_eq!(scale_of_pct(10), 0.5);
         assert_eq!(scale_of_pct(400), 1.5);
     }
@@ -642,17 +666,20 @@ mod tests {
     #[test]
     fn keys_per_state() {
         let base = keys(&layout(&view(0, false, false, false)));
-        assert_eq!(base.len(), 12);
+        assert_eq!(base.len(), 13);
         assert!(base.contains(&PadKey::DoubleZero) && base.contains(&PadKey::Decimal));
+        assert!(base.contains(&PadKey::Hide));
         assert!(!base.contains(&PadKey::InsertCard));
         let card = keys(&layout(&view(0, false, true, false)));
-        assert!(card.contains(&PadKey::InsertCard));
-        assert!(!card.contains(&PadKey::Clear));
-        // PIN step: CLEAR / CANCEL replace INSERT CARD (with or without a card).
+        assert!(card.contains(&PadKey::InsertCard) && card.contains(&PadKey::Hide));
+        assert!(!card.contains(&PadKey::Clear) && !card.contains(&PadKey::Cancel));
+        // PIN step: CLEAR / CANCEL join; INSERT CARD stays with a card id.
         for has_card in [false, true] {
             let pin = keys(&layout(&view(0, true, has_card, false)));
             assert!(pin.contains(&PadKey::Clear) && pin.contains(&PadKey::Cancel));
-            assert!(!pin.contains(&PadKey::InsertCard));
+            assert!(pin.contains(&PadKey::Hide));
+            assert_eq!(pin.contains(&PadKey::InsertCard), has_card);
+            assert_eq!(pin.len(), if has_card { 16 } else { 15 });
         }
         let arrows = keys(&layout(&view(1, false, true, true)));
         for k in [
@@ -664,16 +691,100 @@ mod tests {
         ] {
             assert!(arrows.contains(&k));
         }
-        assert_eq!(arrows.len(), 18);
+        assert_eq!(arrows.len(), 19);
+    }
+
+    /// The column's buttons of `l` (all but the arrows), top to bottom.
+    fn column(l: &[(PadKey, Rect)]) -> Vec<(PadKey, Rect)> {
+        let mut c: Vec<(PadKey, Rect)> = l
+            .iter()
+            .filter(|(k, _)| {
+                !matches!(
+                    k,
+                    PadKey::Up | PadKey::Down | PadKey::Left | PadKey::Right | PadKey::Start
+                )
+            })
+            .copied()
+            .collect();
+        c.sort_by(|a, b| a.1 .1.total_cmp(&b.1 .1).then(a.1 .0.total_cmp(&b.1 .0)));
+        c
+    }
+
+    #[test]
+    fn the_column_has_no_gaps_in_any_configuration() {
+        for side in 0..2 {
+            for has_card in [false, true] {
+                for pin in [false, true] {
+                    for pct in [50, 100, 150] {
+                        let mut v = view(side, pin, has_card, false);
+                        v.scale = scale_of_pct(pct);
+                        let l = layout(&v);
+                        let col = column(&l);
+                        // Distinct row tops, top to bottom: HIDE, [CARD], 4
+                        // pinpad rows, [CLEAR, CANCEL].
+                        let mut rows: Vec<(f32, f32)> = Vec::new();
+                        for (_, r) in &col {
+                            match rows.last_mut() {
+                                Some(last) if (last.0 - r.1).abs() < 1e-3 => {
+                                    last.1 = last.1.max(r.3)
+                                }
+                                _ => rows.push((r.1, r.3)),
+                            }
+                        }
+                        let want = 1 + usize::from(has_card) + 4 + 2 * usize::from(pin);
+                        assert_eq!(rows.len(), want, "side {side} card {has_card} pin {pin}");
+                        // The top button is HIDE at the SMX toggle's place.
+                        assert_eq!(col[0].0, PadKey::Hide);
+                        let gap = 10.0 * v.scale;
+                        for w in rows.windows(2) {
+                            assert!(
+                                (w[1].0 - w[0].1 - gap).abs() < 1e-3,
+                                "side {side} card {has_card} pin {pin} {pct}%: {w:?}"
+                            );
+                        }
+                        // CLEAR then CANCEL at the bottom on a PIN step.
+                        if pin {
+                            let n = col.len();
+                            assert_eq!(col[n - 2].0, PadKey::Clear);
+                            assert_eq!(col[n - 1].0, PadKey::Cancel);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn without_a_card_the_pinpad_takes_the_card_slot() {
+        for side in 0..2 {
+            let with = layout(&view(side, false, true, false));
+            let without = layout(&view(side, false, false, false));
+            let card = at(&with, PadKey::InsertCard);
+            // The 7 key's row starts where the card did (same x).
+            let k7 = at(&without, PadKey::Digit(7));
+            assert!((k7.1 - card.1).abs() < 1e-3, "{k7:?} {card:?}");
+            assert!(near(at(&without, PadKey::Hide), at(&with, PadKey::Hide)));
+            let shift = at(&with, PadKey::Digit(7)).1 - k7.1;
+            assert!((shift - 40.0).abs() < 1e-3);
+            for (k, r) in with.iter().filter(|(k, _)| matches!(k, PadKey::Digit(_))) {
+                let o = at(&without, *k);
+                assert!(
+                    (r.0 - o.0).abs() < 1e-3 && (r.1 - o.1 - shift).abs() < 1e-3,
+                    "{k:?}"
+                );
+            }
+        }
     }
 
     #[test]
     fn the_keypad_never_moves_on_a_pin_step() {
         for side in 0..2 {
-            let out = layout(&view(side, false, true, false));
-            let pin = layout(&view(side, true, true, false));
-            for (k, r) in out.iter().filter(|(k, _)| *k != PadKey::InsertCard) {
-                assert!(near(at(&pin, *k), *r), "{k:?}");
+            for has_card in [false, true] {
+                let out = layout(&view(side, false, has_card, false));
+                let pin = layout(&view(side, true, has_card, false));
+                for (k, r) in &out {
+                    assert!(near(at(&pin, *k), *r), "{k:?}");
+                }
             }
         }
     }
@@ -762,8 +873,11 @@ mod tests {
                     // CANCEL reaches the menu-nav cluster above ~145 % (the
                     // operator's arrows on a PIN step only).
                     let top = if pin && arrows { 140 } else { 150 };
-                    for pct in [50, 100, top] {
-                        let mut v = view(side, pin, true, arrows);
+                    for (pct, has_card) in [50, 100, top]
+                        .into_iter()
+                        .flat_map(|p| [(p, true), (p, false)])
+                    {
+                        let mut v = view(side, pin, has_card, arrows);
                         v.scale = scale_of_pct(pct);
                         let l = layout(&v);
                         for (k, r) in &l {

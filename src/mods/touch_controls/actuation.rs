@@ -40,7 +40,10 @@
 //!   game's `region_set_visible` (`ui_tree::region_focus`, R73);
 //!   [`ActuationCmd::PaymentCursor`] — a payment window's cursor moved to
 //!   an item with the game's own step routine, all steps in one frame
-//!   (`ui_tree::payment_jump`, R67, A6).
+//!   (`ui_tree::payment_jump`, R67, A6); [`ActuationCmd::OptionTabJump`]
+//!   — an options tab cursor moved onto a tab with one call of the game's
+//!   `move_cursor` (`ui_tree::option_tab_jump`, R93), the LEFT / RIGHT walk
+//!   when that is refused.
 //!
 //! Every queued command gets a [`CmdId`]; once run, its [`Outcome`] stays
 //! readable through [`ActuationQueue::state`] for the last
@@ -54,7 +57,7 @@ use crate::log_info;
 use crate::services::ui_tree::{self, NodeRef, ObjRef};
 use crate::services::{input_manager, touch_input};
 
-use super::controllers::payment_logic;
+use super::controllers::{options_logic, payment_logic};
 use super::semantic;
 
 pub use crate::services::input_manager::MenuButton;
@@ -202,6 +205,16 @@ pub enum ActuationCmd {
     /// return) with the game's own step, planned from the live cursor when
     /// it runs (R67, A6). Never buys: START is a separate command.
     PaymentCursor { window: ObjRef, target: i32 },
+    /// Move OptionTab `tab`'s cursor onto tab `target` with one call of the
+    /// game's `move_cursor`, planned from the live cursor when it runs
+    /// (R93); when that is refused, `walk` LEFT (−) / RIGHT (+) presses for
+    /// `side` instead (the R82 walk).
+    OptionTabJump {
+        tab: NodeRef,
+        side: usize,
+        target: u32,
+        walk: i32,
+    },
     /// `then` once command `id` ran and `when` holds.
     After {
         id: CmdId,
@@ -458,8 +471,44 @@ fn execute_other(cmd: &ActuationCmd) -> Outcome {
                 }
             }
         }
+        ActuationCmd::OptionTabJump {
+            tab,
+            side,
+            target,
+            walk,
+        } => {
+            let target_i = i32::try_from(target).unwrap_or(-1);
+            match ui_tree::option_tab_jump(tab, target_i, options_logic::cursor_jump_steps) {
+                Ok(true) => Outcome::Changed,
+                Ok(false) => Outcome::Unchanged,
+                Err(why) => {
+                    if touch_input::log_input() && !touch_input::redacted() {
+                        log_info!(
+                            "TouchControls: OptionTabJump refused ({:?}) -> walk {}",
+                            why,
+                            walk
+                        );
+                    }
+                    done(request_walk(side, walk))
+                }
+            }
+        }
         // Handled by `execute`.
         ActuationCmd::After { .. } => Outcome::Dropped,
+    }
+}
+
+/// `steps` tab-cursor presses for `side` (+ = RIGHT); true when queued.
+fn request_walk(side: usize, steps: i32) -> bool {
+    let button = if steps > 0 {
+        MenuButton::Right
+    } else {
+        MenuButton::Left
+    };
+    match steps.unsigned_abs() {
+        0 => false,
+        1 => input_manager::request_menu_pulse(side, button),
+        n => input_manager::request_menu_steps(side, button, n),
     }
 }
 

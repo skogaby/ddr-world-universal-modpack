@@ -11,14 +11,16 @@
 //! into the actuation queue. The lower hot corner calls [`Pad::toggle`];
 //! a tap on a pad widget calls [`Pad::on_widget`].
 //!
-//! **Look (R80).** The SMX overlay's pinpad and INSERT CARD button: the
-//! same rects (`pad_logic` over the shared SMX model) and atlas cells
-//! (`Body::Smx`), at the SMX overlay's scale and opacity — its live values
-//! while the overlay runs, else the `smx_hardware` config section's. The
-//! pad never moves; CLEAR / CANCEL (touch-atlas buttons) continue the SMX
-//! stack below the pinpad on PIN steps.
+//! **Look (R80 / R92).** The SMX overlay's button set — HIDE OVERLAY,
+//! INSERT CARD, the pinpad — and CLEAR / CANCEL on PIN steps: one column of
+//! SMX-style buttons (`pad_logic` over the shared SMX model, the SMX atlas
+//! cells via `Body::Smx`, CLEAR / CANCEL its utility cells), at the SMX
+//! overlay's scale and opacity — its live values while the overlay runs,
+//! else the `smx_hardware` config section's. No gaps: without a card the
+//! pinpad takes the card's slot; PIN steps never move anything.
 //!
-//! Keys: digits / 00 / the blank decimal key → `request_pinpad_pulse`; INSERT CARD →
+//! Keys: HIDE OVERLAY → hides this side's pad (as the lower hot corner);
+//! digits / 00 / the blank decimal key → `request_pinpad_pulse`; INSERT CARD →
 //! `request_card_scan` with the side's card id (`touch_controls.p1card` /
 //! `p2card`, else `smx_hardware.p1card` / `p2card`; no id → no key);
 //! CLEAR → LEFT, CANCEL → START + RIGHT on one poll (PIN steps only);
@@ -114,8 +116,9 @@ fn art(key: PadKey) -> (Body, Label) {
         PadKey::DoubleZero => (Body::Smx(SmxCell::Key(10)), Label::DoubleZero),
         PadKey::Decimal => (Body::Smx(SmxCell::Key(11)), Label::None),
         PadKey::InsertCard => (Body::Smx(SmxCell::Card), Label::InsertCard),
-        PadKey::Clear => (Body::Secondary, Label::Clear),
-        PadKey::Cancel => (Body::Secondary, Label::Cancel),
+        PadKey::Clear => (Body::Smx(SmxCell::Clear), Label::Clear),
+        PadKey::Cancel => (Body::Smx(SmxCell::Cancel), Label::Cancel),
+        PadKey::Hide => (Body::Smx(SmxCell::Hide), Label::Hide),
         PadKey::Up => (DIAMOND, Label::Up),
         PadKey::Down => (DIAMOND, Label::Down),
         PadKey::Left => (DIAMOND, Label::Left),
@@ -299,6 +302,8 @@ impl Pad {
                 first: button(a),
                 second: button(b),
             },
+            // Handled at the tap (`on_widget`), never queued.
+            PadAction::Hide => return,
         };
         out.push(cmd);
     }
@@ -331,9 +336,24 @@ impl Pad {
         if !self.visible.get(side).copied().unwrap_or(false) {
             return;
         }
+        let action = logic::action(key);
+        if action == PadAction::Hide {
+            let shown = self.state.toggle(side, &self.inputs);
+            if let Some(p) = self.pacers.get_mut(side) {
+                p.clear();
+            }
+            if touch_input::log_input() {
+                log_info!(
+                    "TouchControls: HIDE OVERLAY -> touch pad P{} {}",
+                    side + 1,
+                    if shown { "on" } else { "off" }
+                );
+            }
+            return;
+        }
         if let Some(p) = self.pacers.get_mut(side) {
             // Never says which key (R41).
-            if !p.push(logic::action(key), now) && touch_input::log_input() {
+            if !p.push(action, now) && touch_input::log_input() {
                 log_info!("TouchControls: touch pad P{} key dropped", side + 1);
             }
         }

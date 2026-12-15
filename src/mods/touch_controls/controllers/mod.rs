@@ -60,6 +60,7 @@ pub mod language_logic;
 pub mod mode_select;
 pub mod mode_select_logic;
 pub mod operator;
+pub mod operator_hints_logic;
 pub mod operator_logic;
 pub mod operator_rows_logic;
 pub mod options;

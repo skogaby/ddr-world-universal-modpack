@@ -59,8 +59,10 @@
 //!   dispatcher; it only lands while SMX injection is active and the game has
 //!   that player's reader armed.
 //! - [`request_operator_pulse`] — one coin (edge + coin-counter count), one
-//!   SERVICE or one TEST press, written after the IO dispatcher's update
-//!   (fields derived per boot, `ark_operator_logic`). The consumer calls
+//!   SERVICE or one TEST press, or the TEST level for one frame; written
+//!   after the IO dispatcher's update (fields derived per boot,
+//!   `ark_operator_logic`). [`request_operator_pulses`] lands several on the
+//!   same IO frame (TEST held + SERVICE = the TEST-menu exit). The consumer calls
 //!   [`request_operator_injection`] first; [`operator_injection_state`]
 //!   reports availability (not on the 20250805 ark).
 //! - [`set_injection_provider`] / [`set_injection_active`] — the SMX provider,
@@ -76,14 +78,16 @@ use once_cell::sync::Lazy;
 use retour::GenericDetour;
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicU16, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering,
+};
 use std::sync::{Arc, Mutex};
 
 use crate::core::module_resolver::resolve_ark_module;
 use crate::core::scanner::scan_first_call_rel32;
 use crate::services::ark_operator_logic;
 use crate::services::audio_sync_diag::{self as diag, spans::Scope};
-use crate::services::menu_pacing::{MenuRequest, PlayerPacer};
+use crate::services::menu_pacing::{Chord, MenuRequest, PlayerPacer};
 use crate::types::buttons::*;
 use crate::{log_info, log_warn};
 
@@ -330,6 +334,11 @@ static MENU_PACERS: Lazy<Mutex<[PlayerPacer; 2]>> =
 /// mask) — reused when the pacer lock is contended, so the IO path never
 /// blocks.
 static PRODUCER_HELD: [AtomicU8; 2] = [AtomicU8::new(0), AtomicU8::new(0)];
+/// The running two-player chord ([`request_menu_chord`]).
+static MENU_CHORD: Mutex<Option<Chord>> = Mutex::new(None);
+/// The chord's masks of the last dispatcher frame (P1 low byte, P2 high) —
+/// reused when its lock is contended.
+static CHORD_HELD: AtomicU16 = AtomicU16::new(0);
 /// Set once a producer declared itself ([`request_menu_injection`]); the
 /// dispatcher skips the pacers entirely until then.
 static MENU_PRODUCER_WANTED: AtomicBool = AtomicBool::new(false);
@@ -394,21 +403,55 @@ pub fn request_menu_combo(player: usize, first: MenuButton, second: MenuButton) 
     push_menu_request(player, MenuRequest::Combo(first, second))
 }
 
-/// True when `player` has no producer press held, running or queued.
+/// Press `p1` for player 1 and `p2` for player 2 on the same dispatcher
+/// frame, released together (`menu_pacing::Chord`; e.g. the TEST menu's
+/// P1 START + P2 START). False when nothing is pressed, a chord is still
+/// running or either player's producer queue is busy. Any thread.
+pub fn request_menu_chord(p1: Option<MenuButton>, p2: Option<MenuButton>) -> bool {
+    let masks = [p1.map_or(0, MenuButton::bit), p2.map_or(0, MenuButton::bit)];
+    if !(menu_requests_idle(0) && menu_requests_idle(1)) {
+        return false;
+    }
+    let Ok(mut c) = MENU_CHORD.lock() else {
+        return false;
+    };
+    if c.is_some_and(|c| !c.is_done()) {
+        return false;
+    }
+    let Some(chord) = Chord::new(masks, pulse_now_ms()) else {
+        return false;
+    };
+    *c = Some(chord);
+    true
+}
+
+/// True when `player` has no producer press held, running or queued (a
+/// chord counts for both players).
 pub fn menu_requests_idle(player: usize) -> bool {
-    MENU_PACERS
+    let chord_idle = MENU_CHORD
         .lock()
         .ok()
-        .and_then(|p| p.get(player).map(|p| p.is_idle()))
-        .unwrap_or(true)
+        .is_none_or(|c| c.is_none_or(|c| c.is_done()));
+    chord_idle
+        && MENU_PACERS
+            .lock()
+            .ok()
+            .and_then(|p| p.get(player).map(|p| p.is_idle()))
+            .unwrap_or(true)
 }
 
 /// Drop every queued producer press (scene change, mod disable). A press
-/// already down finishes its minimum hold and releases.
+/// already down finishes its minimum hold and releases (a chord not yet
+/// down is dropped).
 pub fn clear_menu_requests() {
     if let Ok(mut pacers) = MENU_PACERS.lock() {
         for p in pacers.iter_mut() {
             p.clear();
+        }
+    }
+    if let Ok(mut c) = MENU_CHORD.lock() {
+        if c.is_some_and(|c| !c.pressed()) {
+            *c = None;
         }
     }
 }
@@ -421,27 +464,56 @@ fn producer_menu_frame(held: &[[bool; 5]; 2]) -> [u8; 2] {
     if !MENU_PRODUCER_WANTED.load(Ordering::Acquire) {
         return [0, 0];
     }
-    let Ok(mut pacers) = MENU_PACERS.try_lock() else {
-        return [
-            PRODUCER_HELD[0].load(Ordering::Acquire),
-            PRODUCER_HELD[1].load(Ordering::Acquire),
-        ];
-    };
     let now = pulse_now_ms();
-    let mut out = [0u8; 2];
-    for (player, pacer) in pacers.iter_mut().enumerate() {
-        let external = held.get(player).map_or(0u8, |h| {
+    let external = |player: usize| {
+        held.get(player).map_or(0u8, |h| {
             h.iter()
                 .enumerate()
                 .fold(0u8, |m, (i, &on)| if on { m | (1 << i) } else { m })
-        });
-        let mask = pacer.frame_mask(now, external);
-        if let Some(slot) = PRODUCER_HELD.get(player) {
-            slot.store(mask, Ordering::Release);
+        })
+    };
+    let mut out = [0u8; 2];
+    match MENU_PACERS.try_lock() {
+        Ok(mut pacers) => {
+            for (player, pacer) in pacers.iter_mut().enumerate() {
+                let mask = pacer.frame_mask(now, external(player));
+                if let Some(slot) = PRODUCER_HELD.get(player) {
+                    slot.store(mask, Ordering::Release);
+                }
+                if let Some(o) = out.get_mut(player) {
+                    *o = mask;
+                }
+            }
         }
-        if let Some(o) = out.get_mut(player) {
-            *o = mask;
+        Err(_) => {
+            out = [
+                PRODUCER_HELD[0].load(Ordering::Acquire),
+                PRODUCER_HELD[1].load(Ordering::Acquire),
+            ];
         }
+    }
+    // The chord after the pacers (it waits for their buttons); its own
+    // leaf lock, so a contended pacer lock never splits its hold.
+    if let Ok(mut chord) = MENU_CHORD.try_lock() {
+        if let Some(c) = chord.as_mut() {
+            let busy = [out[0] | external(0), out[1] | external(1)];
+            let mask = c.frame(now, busy);
+            out[0] |= mask[0];
+            out[1] |= mask[1];
+            CHORD_HELD.store(
+                u16::from(mask[0]) | (u16::from(mask[1]) << 8),
+                Ordering::Release,
+            );
+            if c.is_done() {
+                *chord = None;
+            }
+        } else {
+            CHORD_HELD.store(0, Ordering::Release);
+        }
+    } else {
+        let h = CHORD_HELD.load(Ordering::Acquire);
+        out[0] |= (h & 0xff) as u8;
+        out[1] |= (h >> 8) as u8;
     }
     out
 }
@@ -995,6 +1067,9 @@ pub enum OperatorInput {
     Service,
     /// One TEST press (opens the test menu from the game mode).
     Test,
+    /// The TEST button *held* for one frame (its level byte, no edge — with
+    /// SERVICE on the same frame the TEST menu's checks exit).
+    TestHeld,
 }
 
 impl OperatorInput {
@@ -1003,23 +1078,23 @@ impl OperatorInput {
             OperatorInput::Coin => 0,
             OperatorInput::Service => 1,
             OperatorInput::Test => 2,
+            OperatorInput::TestHeld => 3,
         }
     }
 }
 
-/// Edge-byte offsets `[coin, service, test]` and the coin counter's current
-/// field (0 = unresolved).
-static OPERATOR_EDGE: [AtomicUsize; 3] = [
+/// Byte-field offsets `[coin edge, service edge, TEST edge, TEST level]`
+/// and the coin counter's current field (0 = unresolved).
+static OPERATOR_EDGE: [AtomicUsize; 4] = [
+    AtomicUsize::new(0),
     AtomicUsize::new(0),
     AtomicUsize::new(0),
     AtomicUsize::new(0),
 ];
 static COIN_COUNTER: AtomicUsize = AtomicUsize::new(0);
-static OPERATOR_PENDING: [AtomicBool; 3] = [
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-    AtomicBool::new(false),
-];
+/// Pending inputs (`1 << OperatorInput::index`), taken together by one IO
+/// frame.
+static OPERATOR_PENDING: AtomicU8 = AtomicU8::new(0);
 static OPERATOR_UNAVAILABLE_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// The ark-frame hook (`set_ark_frame_hook`; 0 = none).
@@ -1058,19 +1133,31 @@ pub fn operator_injection_state(input: OperatorInput) -> Option<bool> {
 /// Press `input` once on the next ark IO frame (any thread). False — and
 /// nothing is queued — when the seam is not available (one WARN).
 pub fn request_operator_pulse(input: OperatorInput) -> bool {
-    if operator_injection_state(input) != Some(true) {
+    request_operator_pulses(&[input])
+}
+
+/// Press every input of `inputs` on the same ark IO frame (one atomic
+/// pending mask; any thread). False — and nothing is queued — when any of
+/// them is unavailable (one WARN).
+pub fn request_operator_pulses(inputs: &[OperatorInput]) -> bool {
+    if inputs.is_empty() {
+        return false;
+    }
+    if let Some(missing) = inputs
+        .iter()
+        .find(|i| operator_injection_state(**i) != Some(true))
+    {
         if !OPERATOR_UNAVAILABLE_WARNED.swap(true, Ordering::AcqRel) {
             log_warn!(
-                "InputManager: operator {:?} pulse unavailable on this ark (no IO-dispatcher seam) -- ignored",
-                input
+                "InputManager: operator {:?} pulse unavailable on this ark (no IO-dispatcher seam or field) -- ignored",
+                missing
             );
         }
         return false;
     }
-    if let Some(p) = OPERATOR_PENDING.get(input.index()) {
-        p.store(true, Ordering::Release);
-    }
-    log_info!("InputManager: operator {:?} pulse requested", input);
+    let mask = inputs.iter().fold(0u8, |m, i| m | (1 << i.index()));
+    OPERATOR_PENDING.fetch_or(mask, Ordering::AcqRel);
+    log_info!("InputManager: operator {:?} pulse requested", inputs);
     true
 }
 
@@ -1084,8 +1171,9 @@ unsafe fn operator_inject_post_dispatch(this: *mut u8) {
     if this.is_null() {
         return;
     }
-    for (i, pending) in OPERATOR_PENDING.iter().enumerate() {
-        if !pending.swap(false, Ordering::AcqRel) {
+    let pending = OPERATOR_PENDING.swap(0, Ordering::AcqRel);
+    for i in 0..OPERATOR_EDGE.len() {
+        if pending & (1 << i) == 0 {
             continue;
         }
         let edge = OPERATOR_EDGE
@@ -1143,7 +1231,8 @@ unsafe fn derive_operator_fields(
     let edge_of = |slot: usize| slot_fn(slot, 8).and_then(ark_operator_logic::byte_getter_offset);
 
     // arkMDXGetTestButton: hold slot, then edge slot.
-    let test_slot = *export("arkMDXGetTestButton")?.get(1)?;
+    let test_slots = export("arkMDXGetTestButton")?;
+    let test_slot = *test_slots.get(1)?;
     let service_slot = *export("arkGetIOServiceTrigger")?.first()?;
     let coin_slot = *export("arkGetIOCoinTrigger")?.first()?;
     // The counter-delta getter: exactly one slot of that shape.
@@ -1160,7 +1249,22 @@ unsafe fn derive_operator_fields(
         test_edge: edge_of(test_slot)?,
         coin_counter,
     };
-    fields.consistent().then_some(fields)
+    if !fields.consistent() {
+        return None;
+    }
+    // The TEST level (hold slot): optional — only the held-TEST
+    // combinations need it.
+    let level = test_slots
+        .first()
+        .and_then(|s| edge_of(*s))
+        .filter(|l| ark_operator_logic::test_level_ok(*l, &fields));
+    match level {
+        Some(l) => OPERATOR_EDGE[3].store(l, Ordering::Release),
+        None => log_warn!(
+            "InputManager: TEST level getter not recognised -- held-TEST combinations unavailable"
+        ),
+    }
+    Some(fields)
 }
 
 /// Post-dispatcher menu EDGE bytes: the raw-digest edge derivation never
@@ -1516,10 +1620,11 @@ unsafe fn install_panel_impl_hooks(singleton_obj: usize, slots: ArkVtableSlots) 
                     OPERATOR_EDGE[2].store(f.test_edge, Ordering::Release);
                     COIN_COUNTER.store(f.coin_counter, Ordering::Release);
                     log_info!(
-                        "InputManager: operator fields derived (coin edge +{:#x}, service +{:#x}, TEST +{:#x}, coin counter +{:#x})",
+                        "InputManager: operator fields derived (coin edge +{:#x}, service +{:#x}, TEST +{:#x}, TEST level +{:#x}, coin counter +{:#x})",
                         f.coin_edge,
                         f.service_edge,
                         f.test_edge,
+                        OPERATOR_EDGE[3].load(Ordering::Acquire),
                         f.coin_counter
                     );
                 }

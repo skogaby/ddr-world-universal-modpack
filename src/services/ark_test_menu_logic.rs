@@ -242,13 +242,33 @@ mod tests {
     #[test]
     fn the_write_guard_needs_a_white_static_item_with_its_label() {
         let it = gi("GAME OPTIONS", "enter");
-        assert!(instance_write_safe("GAME OPTIONS", &it, &[gd("GAME OPTIONS", WHITE)]));
+        assert!(instance_write_safe(
+            "GAME OPTIONS",
+            &it,
+            &[gd("GAME OPTIONS", WHITE)]
+        ));
         // Relabelled since the tap, grey / red / no draw / another text.
-        assert!(!instance_write_safe("> CLOCK <", &it, &[gd("GAME OPTIONS", WHITE)]));
-        assert!(!instance_write_safe("GAME OPTIONS", &it, &[gd("GAME OPTIONS", GREY)]));
-        assert!(!instance_write_safe("GAME OPTIONS", &it, &[gd("GAME OPTIONS", RED)]));
+        assert!(!instance_write_safe(
+            "> CLOCK <",
+            &it,
+            &[gd("GAME OPTIONS", WHITE)]
+        ));
+        assert!(!instance_write_safe(
+            "GAME OPTIONS",
+            &it,
+            &[gd("GAME OPTIONS", GREY)]
+        ));
+        assert!(!instance_write_safe(
+            "GAME OPTIONS",
+            &it,
+            &[gd("GAME OPTIONS", RED)]
+        ));
         assert!(!instance_write_safe("GAME OPTIONS", &it, &[]));
-        assert!(!instance_write_safe("GAME OPTIONS", &it, &[gd("EXIT", WHITE)]));
+        assert!(!instance_write_safe(
+            "GAME OPTIONS",
+            &it,
+            &[gd("EXIT", WHITE)]
+        ));
         // A grey draw at the same place spoils it.
         assert!(!instance_write_safe(
             "GAME OPTIONS",
@@ -267,7 +287,10 @@ mod tests {
             ("GAME OPTIONS", ""),
         ] {
             let it = gi(label, action);
-            assert!(!instance_write_safe(label, &it, &[gd(label, WHITE)]), "{label}");
+            assert!(
+                !instance_write_safe(label, &it, &[gd(label, WHITE)]),
+                "{label}"
+            );
         }
         // A centred item joins at its centre.
         let mut c = gi("EXIT", "exit");

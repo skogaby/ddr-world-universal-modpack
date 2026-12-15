@@ -42,7 +42,7 @@ INPUT_MODULES=(coords.rs contacts.rs gesture.rs queue.rs debug_script.rs)
 CORE_SRC="$REPO_ROOT/src/core"
 CORE_MODULES=(entry_steps.rs)
 SERVICE_SRC="$REPO_ROOT/src/services"
-SERVICE_MODULES=(menu_pacing.rs ark_operator_logic.rs ark_test_menu_logic.rs)
+SERVICE_MODULES=(menu_pacing.rs ark_operator_logic.rs ark_test_menu_logic.rs lane_cover_logic.rs)
 UI_SRC="$REPO_ROOT/src/services/ui_tree"
 UI_MODULES=(walk.rs classes.rs clip_math.rs key_gate.rs afp_inspector_logic.rs)
 POLICY_SRC="$REPO_ROOT/src/mods/touch_controls"
@@ -51,7 +51,7 @@ POLICY_MODULES=(attribution.rs focus.rs settings.rs gates.rs corner.rs feedback_
 # `touch_controls::smx_layout`, the name `touch_controls/mod.rs` re-exports it under.
 SMX_MODEL="$REPO_ROOT/src/mods/smx_hardware/overlay_model.rs"
 CONTROLLER_SRC="$REPO_ROOT/src/mods/touch_controls/controllers"
-CONTROLLER_MODULES=(song_select_logic.rs song_select_panels.rs wheel_math.rs pixel_drag_math.rs gameplay_logic.rs options_logic.rs overlay_logic.rs results_logic.rs select_taps.rs mode_select_logic.rs language_logic.rs entry_logic.rs keyboard_walk.rs region_walk.rs payment_logic.rs operator_logic.rs operator_rows_logic.rs special_folders_logic.rs)
+CONTROLLER_MODULES=(song_select_logic.rs song_select_panels.rs wheel_math.rs pixel_drag_math.rs gameplay_logic.rs options_logic.rs overlay_logic.rs results_logic.rs select_taps.rs mode_select_logic.rs language_logic.rs entry_logic.rs keyboard_walk.rs region_walk.rs payment_logic.rs operator_logic.rs operator_rows_logic.rs operator_hints_logic.rs special_folders_logic.rs)
 for f in "${INPUT_MODULES[@]}"; do
   [[ -r "$INPUT_SRC/$f" ]] || die "module source missing: src/services/touch_input/$f"
 done

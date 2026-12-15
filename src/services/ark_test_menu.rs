@@ -583,12 +583,21 @@ fn on_ark_frame() {
 }
 
 /// Apply one requested cursor write (ark thread; see the module doc).
-fn apply_write(rt: &Runtime, st: &ArkState, node: usize, count: usize, frame: u64, w: &CursorWrite) {
+fn apply_write(
+    rt: &Runtime,
+    st: &ArkState,
+    node: usize,
+    count: usize,
+    frame: u64,
+    w: &CursorWrite,
+) {
     let allowed = w.node == node
         && w.index < count
         && match &w.label {
             None => st.node_type == "check",
-            Some(label) => st.node_type == "menu" && instance_write_ok(rt, st, node, frame, w.index, label),
+            Some(label) => {
+                st.node_type == "menu" && instance_write_ok(rt, st, node, frame, w.index, label)
+            }
         };
     if !allowed {
         log_info!(
@@ -597,7 +606,11 @@ fn apply_write(rt: &Runtime, st: &ArkState, node: usize, count: usize, frame: u6
             st.name,
             st.node_type,
             count,
-            if w.label.is_some() { ", row not proven enabled" } else { "" }
+            if w.label.is_some() {
+                ", row not proven enabled"
+            } else {
+                ""
+            }
         );
         return;
     }

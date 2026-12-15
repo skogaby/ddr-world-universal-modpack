@@ -4,22 +4,28 @@
 //! - [`accepts`]: canonical GAMEPLAY (28) only, with the `gameplay_gestures`
 //!   setting on and at least one of `quick-restart-or-fail` / `training-mode`
 //!   enabled, or with the opt-in `gameplay_lane_gestures` setting on.
-//! - [`shapes`]: swipes while Quick Restart / Fail is enabled or the lane
-//!   gestures are on, double-taps while Training Mode is, two-finger taps
-//!   while the lane gestures are on; never drag or long press. The swipe /
-//!   double-tap geometry (R31: 320 px, drift < half, 700 ms; 400 ms /
-//!   80 px, second Down after the grace; held > 1 s or a second contact
-//!   disqualifies) is the recognizer's (`touch_input::gesture`).
+//! - [`shapes`]: swipes while Quick Restart / Fail is enabled, double-taps
+//!   while Training Mode is, drags and two-finger taps while the lane
+//!   gestures are on; never long press. The swipe / double-tap geometry
+//!   (R31: 320 px, drift < half, 700 ms; 400 ms / 80 px, second Down after
+//!   the grace; held > 1 s or a second contact disqualifies) is the
+//!   recognizer's (`touch_input::gesture`); a dragged contact still ends
+//!   with its Swipe.
 //! - [`plan`] (R30): swipe left = pinpad 1 (Quick Restart), right = 3 (Quick
 //!   Fail); double-tap on the right half (the first tap's point, x ≥ 640) =
-//!   9 (fast-forward), left half = 7 (rewind). With the lane gestures on
-//!   (G-P2-6): swipe up / down = the lane cover's menu UP / DOWN held
-//!   [`COVER_MOVE_HOLD_MS`] (`CoverActor` moves the cover by one unit per
-//!   repeat of the UP / DOWN mirror bits 24 / 25, which auto-repeat while
-//!   held), a two-finger tap (or a right click) = START (the cover toggle,
-//!   trigger bit 23, debounced 0.2 s by the game). Anything whose mod or
-//!   setting is off maps to nothing. Hi-speed (menu LEFT / RIGHT, bits
-//!   22 / 21) is not mapped: horizontal swipes are Quick Restart / Fail.
+//!   9 (fast-forward), left half = 7 (rewind). With the lane gestures on, a
+//!   two-finger tap (or a right click) = START (the cover toggle, trigger
+//!   bit 23, debounced 0.2 s by the game). Vertical swipes map to nothing.
+//!   Anything whose mod or setting is off maps to nothing. Hi-speed (menu
+//!   LEFT / RIGHT, bits 22 / 21) is not mapped: horizontal swipes are Quick
+//!   Restart / Fail.
+//! - [`LaneDrags`] (R94, D52): with the lane gestures on, a drag whose slop
+//!   exit is more vertical than horizontal ([`is_vertical`]) on a side whose
+//!   cover is shown is a **cover drag**: every move sets that side's cover
+//!   target to the finger's canvas y (`services::lane_cover` turns it into
+//!   the cover value), the end clears it, and the contact's follow-up Swipe
+//!   is dropped. Any other drag is left alone, so its Swipe (Quick Restart /
+//!   Fail) still acts. Replaces Step 24's swipe = UP / DOWN hold.
 //! - Sides (R32): a swipe or two-finger tap acts for the only entered human
 //!   side, else the half it started in (Quick Fail reads the presser's SKIP
 //!   RESULTS); a double-tap for the only entered human side, else P1
@@ -53,9 +59,8 @@ pub const KEY_REWIND: usize = 7;
 pub const KEY_FAST_FORWARD: usize = 9;
 /// Shortest time between two presses of one action.
 pub const PRESS_INTERVAL_MS: u64 = 300;
-/// How long a cover-move swipe holds menu UP / DOWN (the game repeats the
-/// move while the button is held; tuned by playtest).
-pub const COVER_MOVE_HOLD_MS: u32 = 400;
+/// Live contacts [`LaneDrags`] remembers.
+pub const MAX_LANE_CONTACTS: usize = 4;
 
 /// The settings and mod states the controller depends on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -71,6 +76,7 @@ pub struct GameplayGates {
 /// The gesture shapes to request.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shapes {
+    pub drag: bool,
     pub swipe: bool,
     pub double_tap: bool,
     pub two_finger_tap: bool,
@@ -106,11 +112,6 @@ pub struct Press {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Action {
     Pinpad(Press),
-    /// Lane cover move: menu UP (`up`) / DOWN held [`COVER_MOVE_HOLD_MS`].
-    CoverMove {
-        side: usize,
-        up: bool,
-    },
     /// Lane cover toggle: a menu START pulse.
     CoverToggle {
         side: usize,
@@ -119,13 +120,11 @@ pub enum Action {
 
 impl Action {
     /// The press-interval slot: pinpad keys 0..=9, then the cover's
-    /// UP / DOWN / START.
+    /// START.
     fn slot(self) -> usize {
         match self {
             Action::Pinpad(p) => p.key,
-            Action::CoverMove { up: true, .. } => 10,
-            Action::CoverMove { up: false, .. } => 11,
-            Action::CoverToggle { .. } => 12,
+            Action::CoverToggle { .. } => 10,
         }
     }
 }
@@ -137,7 +136,8 @@ pub fn accepts(scene: i32, g: GameplayGates) -> bool {
 
 pub fn shapes(g: GameplayGates) -> Shapes {
     Shapes {
-        swipe: (g.gestures && g.quick_restart_or_fail) || g.lane,
+        drag: g.lane,
+        swipe: g.gestures && g.quick_restart_or_fail,
         double_tap: g.gestures && g.training,
         two_finger_tap: g.lane,
     }
@@ -160,15 +160,8 @@ pub fn plan(gesture: Gesture, sides: SideState, g: GameplayGates) -> Option<Acti
                     };
                     Some(Action::Pinpad(Press { side: side()?, key }))
                 }
-                SwipeDir::Up | SwipeDir::Down => {
-                    if !g.lane {
-                        return None;
-                    }
-                    Some(Action::CoverMove {
-                        side: side()?,
-                        up: dir == SwipeDir::Up,
-                    })
-                }
+                // R94: the cover follows a drag instead.
+                SwipeDir::Up | SwipeDir::Down => None,
             }
         }
         Gesture::DoubleTap { x } => {
@@ -199,7 +192,7 @@ pub struct GameplayGestures {
     /// Taps seen since the last double-tap or reset.
     taps: u32,
     /// Per [`Action::slot`]: when it was last taken.
-    last_press: [Option<u64>; 13],
+    last_press: [Option<u64>; 11],
 }
 
 impl GameplayGestures {
@@ -239,6 +232,119 @@ impl GameplayGestures {
 
     pub fn reset(&mut self) {
         *self = Self::default();
+    }
+}
+
+/// A drag whose slop exit `(dx, dy)` from its Down is more vertical than
+/// horizontal (a cover drag candidate; a horizontal start stays a swipe).
+pub fn is_vertical(dx: f32, dy: f32) -> bool {
+    dx.is_finite() && dy.is_finite() && dy.abs() > dx.abs()
+}
+
+/// What a lane event asks of the cover service.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LaneTarget {
+    /// Put `side`'s cover edge at canvas `y`.
+    Set { side: usize, y: f32 },
+    /// The drag ended: `side`'s cover keeps where it is.
+    Clear { side: usize },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct LaneContact {
+    contact: u32,
+    down: (f32, f32),
+    /// The side whose cover this contact drags (a cover drag).
+    cover: Option<usize>,
+    /// The contact's drag ended as a cover drag: its Swipe is dropped.
+    ended: bool,
+}
+
+/// Cover drags by contact (R94): the per-scene half of the lane gestures.
+#[derive(Clone, Debug, Default)]
+pub struct LaneDrags {
+    contacts: Vec<LaneContact>,
+}
+
+impl LaneDrags {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn find(&mut self, contact: u32) -> Option<&mut LaneContact> {
+        self.contacts.iter_mut().find(|c| c.contact == contact)
+    }
+
+    pub fn on_down(&mut self, contact: u32, at: (f32, f32)) {
+        self.contacts.retain(|c| c.contact != contact);
+        if self.contacts.len() >= MAX_LANE_CONTACTS {
+            self.contacts.remove(0);
+        }
+        self.contacts.push(LaneContact {
+            contact,
+            down: at,
+            cover: None,
+            ended: false,
+        });
+    }
+
+    /// The drag began at `at`: a cover drag when the lane gestures are on,
+    /// the start is vertical and the side's cover is `shown`.
+    pub fn on_drag_start(
+        &mut self,
+        contact: u32,
+        at: (f32, f32),
+        sides: SideState,
+        g: GameplayGates,
+        shown: impl Fn(usize) -> bool,
+    ) -> Option<LaneTarget> {
+        let c = self.find(contact)?;
+        if !g.lane || !is_vertical(at.0 - c.down.0, at.1 - c.down.1) {
+            return None;
+        }
+        let side = attribution::swipe_side(sides, c.down.0).filter(|s| shown(*s))?;
+        c.cover = Some(side);
+        Some(LaneTarget::Set { side, y: at.1 })
+    }
+
+    /// A move of a cover drag: the new target.
+    pub fn on_drag(&mut self, contact: u32, at: (f32, f32)) -> Option<LaneTarget> {
+        let side = self.find(contact)?.cover?;
+        at.1.is_finite()
+            .then_some(LaneTarget::Set { side, y: at.1 })
+    }
+
+    /// The contact ended (DragEnd / Cancel): a cover drag's target goes;
+    /// its Swipe (if one follows) is dropped by [`Self::swallow_swipe`].
+    pub fn on_end(&mut self, contact: u32) -> Option<LaneTarget> {
+        let c = self.find(contact)?;
+        let side = c.cover.take()?;
+        c.ended = true;
+        Some(LaneTarget::Clear { side })
+    }
+
+    /// A Swipe of `contact`: true when it closes a cover drag (drop it).
+    pub fn swallow_swipe(&mut self, contact: u32) -> bool {
+        let ended = self
+            .contacts
+            .iter()
+            .any(|c| c.contact == contact && (c.ended || c.cover.is_some()));
+        self.contacts.retain(|c| c.contact != contact);
+        ended
+    }
+
+    /// Forget a closed contact (Tap / Cancel / after its Swipe).
+    pub fn forget(&mut self, contact: u32) {
+        self.contacts.retain(|c| c.contact != contact);
+    }
+
+    /// Every side whose cover a live drag still holds (to clear on reset).
+    pub fn held_sides(&self) -> Vec<usize> {
+        self.contacts.iter().filter_map(|c| c.cover).collect()
+    }
+
+    pub fn reset(&mut self) {
+        self.contacts.clear();
     }
 }
 
@@ -298,7 +404,7 @@ mod tests {
     #[test]
     fn shapes_follow_the_enabled_mods() {
         let s = shapes(gates(true, true, false));
-        assert!(s.swipe && !s.double_tap);
+        assert!(s.swipe && !s.double_tap && !s.drag);
         let s = shapes(gates(true, false, true));
         assert!(!s.swipe && s.double_tap);
         let s = shapes(ALL);
@@ -306,14 +412,14 @@ mod tests {
         let s = shapes(gates(false, true, true));
         assert!(!s.swipe && !s.double_tap, "gestures off requests nothing");
         assert!(
-            !shapes(ALL).two_finger_tap,
-            "two-finger taps only for the lane"
+            !shapes(ALL).two_finger_tap && !shapes(ALL).drag,
+            "drags and two-finger taps only for the lane"
         );
-        // The lane gestures add swipes and two-finger taps on their own.
+        // The lane gestures add drags and two-finger taps, not swipes.
         let s = shapes(lane(gates(false, false, false)));
-        assert!(s.swipe && s.two_finger_tap && !s.double_tap);
-        let s = shapes(lane(gates(true, false, true)));
-        assert!(s.swipe && s.two_finger_tap && s.double_tap);
+        assert!(s.drag && s.two_finger_tap && !s.swipe && !s.double_tap);
+        let s = shapes(lane(ALL));
+        assert!(s.drag && s.two_finger_tap && s.swipe && s.double_tap);
     }
 
     #[test]
@@ -330,13 +436,9 @@ mod tests {
     fn lane_dispatch_table() {
         let s = p1();
         let on = lane(ALL);
-        let up = Some(Action::CoverMove { side: P1, up: true });
-        let down = Some(Action::CoverMove {
-            side: P1,
-            up: false,
-        });
-        assert_eq!(plan(swipe(SwipeDir::Up, 500.0), s, on), up);
-        assert_eq!(plan(swipe(SwipeDir::Down, 500.0), s, on), down);
+        // Vertical swipes no longer step the cover (R94: drags do).
+        assert_eq!(plan(swipe(SwipeDir::Up, 500.0), s, on), None);
+        assert_eq!(plan(swipe(SwipeDir::Down, 500.0), s, on), None);
         assert_eq!(
             plan(Gesture::TwoFingerTap { x: 300.0 }, s, on),
             Some(Action::CoverToggle { side: P1 })
@@ -357,11 +459,9 @@ mod tests {
         // Lane only: horizontal swipes and double-taps map to nothing
         // (Quick Restart / Fail and the scrub need `gameplay_gestures`).
         let only_lane = lane(gates(false, true, true));
-        assert_eq!(plan(swipe(SwipeDir::Up, 500.0), s, only_lane), up);
         assert_eq!(plan(swipe(SwipeDir::Left, 500.0), s, only_lane), None);
         assert_eq!(plan(Gesture::DoubleTap { x: 900.0 }, s, only_lane), None);
-        // Lane off: vertical swipes and two-finger taps map to nothing.
-        assert_eq!(plan(swipe(SwipeDir::Up, 500.0), s, ALL), None);
+        // Lane off: two-finger taps map to nothing.
         assert_eq!(plan(Gesture::TwoFingerTap { x: 300.0 }, s, ALL), None);
     }
 
@@ -373,21 +473,10 @@ mod tests {
         let p1_vs_bot = sides([true, true], [false, true]);
         // The only human side, wherever the gesture is.
         assert_eq!(
-            plan(swipe(SwipeDir::Up, 100.0), p2, on),
-            Some(Action::CoverMove { side: P2, up: true })
-        );
-        assert_eq!(
             plan(Gesture::TwoFingerTap { x: 100.0 }, p2, on),
             Some(Action::CoverToggle { side: P2 })
         );
         // Versus: the half it started in.
-        assert_eq!(
-            plan(swipe(SwipeDir::Down, 900.0), versus, on),
-            Some(Action::CoverMove {
-                side: P2,
-                up: false
-            })
-        );
         assert_eq!(
             plan(Gesture::TwoFingerTap { x: 100.0 }, versus, on),
             Some(Action::CoverToggle { side: P1 })
@@ -400,15 +489,10 @@ mod tests {
     }
 
     #[test]
-    fn cover_actions_have_their_own_interval() {
+    fn cover_toggle_has_its_own_interval() {
         let mut g = GameplayGestures::new();
         let on = lane(ALL);
-        let up = swipe(SwipeDir::Up, 500.0);
-        let down = swipe(SwipeDir::Down, 500.0);
         let toggle = Gesture::TwoFingerTap { x: 500.0 };
-        assert!(g.on_gesture(up, p1(), on, 1000).is_some());
-        assert_eq!(g.on_gesture(up, p1(), on, 1100), None);
-        assert!(g.on_gesture(down, p1(), on, 1100).is_some());
         assert!(g.on_gesture(toggle, p1(), on, 1100).is_some());
         assert_eq!(g.on_gesture(toggle, p1(), on, 1200), None);
         assert!(
@@ -417,7 +501,7 @@ mod tests {
             "pinpad keys are independent"
         );
         assert!(g
-            .on_gesture(up, p1(), on, 1000 + PRESS_INTERVAL_MS)
+            .on_gesture(toggle, p1(), on, 1100 + PRESS_INTERVAL_MS)
             .is_some());
         // A two-finger tap never counts as a double-tap's tap.
         let mut g = GameplayGestures::new();
@@ -427,6 +511,109 @@ mod tests {
             g.on_gesture(Gesture::DoubleTap { x: 900.0 }, p1(), on, 10),
             None
         );
+    }
+
+    #[test]
+    fn vertical_means_more_vertical_than_horizontal() {
+        assert!(is_vertical(3.0, -12.0));
+        assert!(is_vertical(-5.0, 6.0));
+        assert!(!is_vertical(12.0, 3.0));
+        assert!(!is_vertical(8.0, 8.0), "a diagonal start stays a swipe");
+        assert!(!is_vertical(f32::NAN, 10.0));
+    }
+
+    fn shown_all(_: usize) -> bool {
+        true
+    }
+
+    #[test]
+    fn a_vertical_drag_moves_the_cover_and_eats_its_swipe() {
+        let on = lane(ALL);
+        let mut d = LaneDrags::new();
+        d.on_down(1, (500.0, 400.0));
+        assert_eq!(
+            d.on_drag_start(1, (502.0, 388.0), p1(), on, shown_all),
+            Some(LaneTarget::Set { side: P1, y: 388.0 })
+        );
+        assert_eq!(
+            d.on_drag(1, (520.0, 200.0)),
+            Some(LaneTarget::Set { side: P1, y: 200.0 }),
+            "the finger's y, wherever it wanders"
+        );
+        assert_eq!(d.on_end(1), Some(LaneTarget::Clear { side: P1 }));
+        assert!(d.swallow_swipe(1), "the drag's Swipe is not Quick Restart");
+        assert!(!d.swallow_swipe(1));
+        assert_eq!(d.on_drag(1, (0.0, 0.0)), None);
+    }
+
+    #[test]
+    fn horizontal_drags_and_hidden_covers_stay_swipes() {
+        let on = lane(ALL);
+        let mut d = LaneDrags::new();
+        d.on_down(1, (500.0, 400.0));
+        assert_eq!(
+            d.on_drag_start(1, (512.0, 404.0), p1(), on, shown_all),
+            None
+        );
+        assert_eq!(d.on_drag(1, (900.0, 410.0)), None);
+        assert_eq!(d.on_end(1), None);
+        assert!(!d.swallow_swipe(1), "Quick Restart / Fail still act");
+        // A hidden (or absent) cover: the vertical drag is no cover drag.
+        d.on_down(2, (500.0, 400.0));
+        assert_eq!(
+            d.on_drag_start(2, (500.0, 380.0), p1(), on, |_| false),
+            None
+        );
+        assert!(!d.swallow_swipe(2));
+        // Lane gestures off: nothing.
+        d.on_down(3, (500.0, 400.0));
+        assert_eq!(
+            d.on_drag_start(3, (500.0, 380.0), p1(), ALL, shown_all),
+            None
+        );
+        // A contact whose Down was not seen: nothing.
+        assert_eq!(
+            d.on_drag_start(9, (500.0, 380.0), p1(), on, shown_all),
+            None
+        );
+    }
+
+    #[test]
+    fn lane_drag_sides() {
+        let on = lane(ALL);
+        let versus = sides([true, true], [false, false]);
+        let p2 = sides([false, true], [false, false]);
+        let p1_vs_bot = sides([true, true], [false, true]);
+        let mut d = LaneDrags::new();
+        // Versus: each half its own side, both at once.
+        d.on_down(1, (300.0, 400.0));
+        d.on_down(2, (900.0, 400.0));
+        assert_eq!(
+            d.on_drag_start(1, (300.0, 380.0), versus, on, shown_all),
+            Some(LaneTarget::Set { side: P1, y: 380.0 })
+        );
+        assert_eq!(
+            d.on_drag_start(2, (900.0, 420.0), versus, on, shown_all),
+            Some(LaneTarget::Set { side: P2, y: 420.0 })
+        );
+        let mut held = d.held_sides();
+        held.sort_unstable();
+        assert_eq!(held, vec![P1, P2]);
+        // The only human side, anywhere.
+        d.on_down(3, (100.0, 400.0));
+        assert_eq!(
+            d.on_drag_start(3, (100.0, 380.0), p2, on, shown_all),
+            Some(LaneTarget::Set { side: P2, y: 380.0 })
+        );
+        // Never the bot: its half resolves to the human side.
+        d.on_down(4, (900.0, 400.0));
+        assert_eq!(
+            d.on_drag_start(4, (900.0, 380.0), p1_vs_bot, on, |s| s == P2),
+            None,
+            "P1's cover is hidden; the bot's is never moved"
+        );
+        d.reset();
+        assert!(d.held_sides().is_empty());
     }
 
     #[test]

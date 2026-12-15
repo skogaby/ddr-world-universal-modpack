@@ -182,6 +182,12 @@ def derive_operator(pe: pefile.PE, image: bytes, exports: dict[str, int]) -> dic
     lo, hi = min(e), max(e)
     if len(set(e)) != 3 or hi - lo >= 16 or lo - 4 <= f["counter"] < hi + 4:
         return None
+    # Port of `ark_operator_logic::test_level_ok`: the TEST level byte from
+    # arkMDXGetTestButton's hold slot (optional; held-TEST combinations).
+    lv = edge(test[0])
+    ok = (lv is not None and lv not in e and not (f["counter"] - 4 <= lv < f["counter"] + 4)
+          and abs(lv - f["test"]) < 0x40)
+    f["test_level"] = lv if ok else None
     return f
 
 
@@ -290,8 +296,12 @@ def main() -> int:
                   + ("" if verified else "  (no IO-dispatcher seam on this layout -- coin / service / TEST rows hidden)"))
         else:
             c, sv, t = op["slots"]
+            if verified and op["test_level"] is None:
+                ok = False
+                print(f"  {'':<10} FAIL  operator: TEST level not derived")
             print(f"  {'':<10} {'OK  ' if verified else 'n/a '}  operator: coin +{op['coin']:#x} (slot +{c:#x}), "
                   f"service +{op['service']:#x} (+{sv:#x}), TEST +{op['test']:#x} (+{t:#x}), "
+                  f"TEST level {'+%#x' % op['test_level'] if op['test_level'] is not None else 'n/a'}, "
                   f"coin counter +{op['counter']:#x}" + ("" if verified else "  (not used: no IO-dispatcher seam)"))
         tm, why = derive_test_menu(image)
         vt = rtti_vtable(pe, image, b".?AVArkTestModeInstance@@")

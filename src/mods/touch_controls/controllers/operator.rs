@@ -31,15 +31,26 @@
 //! RIGHT. YES / NO prompts: a tap chooses (P1 UP / DOWN), a tap on the
 //! chosen one is START. The pressed row is the feedback highlight. Screens
 //! the logic cannot derive keep the buttons only.
+//!
+//! **Hint lines (R91).** The drawn button hints below the rows
+//! (`operator_hints_logic`) are targets too — after the rows, with bands
+//! spanning the hint column: a tap injects the press set the line names on
+//! one poll — TEST (edge, or its level in a combination) / SERVICE through
+//! `input_manager::request_operator_pulses`, one START as a P1 / P2 menu
+//! pulse, both STARTs as a menu chord; lines naming anything else
+//! (alternatives, other buttons) do nothing. At most one hint tap per
+//! [`hints::HINT_INTERVAL_MS`].
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use crate::services::ark_test_menu::{self, Snapshot};
-use crate::services::{input_manager, touch_input};
+use crate::services::input_manager::{self, OperatorInput};
+use crate::services::touch_input;
 use crate::{log_info, log_warn};
 
 use super::super::actuation::{ActuationCmd, ActuationQueue, MenuButton};
+use super::operator_hints_logic::{self as hints, Combo, Hint, TestPress};
 use super::operator_logic::{self as logic, OperatorKey, OperatorTaps};
 use super::operator_rows_logic::{
     self as rows, MoveHow, Row, Screen, Step, Stepper, TapPlan, Target, Watch, WriteWatch,
@@ -51,6 +62,23 @@ static ROWS_SEAM_WARNED: AtomicBool = AtomicBool::new(false);
 
 /// Canvas pixels a column's band extends beyond its widest row.
 const ROW_PAD: f32 = 12.0;
+/// Canvas pixels the hint column's band extends beyond its widest line.
+const HINT_PAD: f32 = 48.0;
+
+/// One hint target this frame (canvas rects).
+struct HintTarget {
+    hint: Hint,
+    rect: rows::Rect,
+    band: rows::Rect,
+}
+
+/// What a contact pressed.
+#[derive(Clone, Debug, PartialEq)]
+enum Pressed {
+    Row(Target),
+    /// A hint line, by its shown text.
+    Hint(String),
+}
 
 /// One row target this frame (canvas rects).
 struct RowTarget {
@@ -75,16 +103,18 @@ pub struct Operator {
     snap: Option<Arc<Snapshot>>,
     screen: Option<Screen>,
     targets: Vec<RowTarget>,
-    /// The contact on a row: `(contact, target, node)`.
-    pressed: Option<(u32, Target, usize)>,
+    hint_targets: Vec<HintTarget>,
+    /// The contact on a row or hint: `(contact, what, node)`.
+    pressed: Option<(u32, Pressed, usize)>,
+    last_hint_ms: Option<u64>,
     step: Option<StepRun>,
     /// A direct Instance-menu write in flight (R90).
     watch: Option<WriteWatch>,
     /// What has the focus (node, cursor, chosen choice) and since when.
     focus: Option<(usize, Option<usize>, Option<Target>)>,
     focus_since_ms: u64,
-    /// The last logged `(node, rows, stops, capture)`.
-    logged: (usize, usize, usize, bool),
+    /// The last logged `(node, rows, stops, capture, tappable hints)`.
+    logged: (usize, usize, usize, bool, usize),
 }
 
 fn button(key: OperatorKey) -> MenuButton {
@@ -179,6 +209,7 @@ impl Operator {
     /// Per frame (operator gate): this frame's row targets and the Δ-step.
     pub fn rows_frame(&mut self, now: u64, out: &mut ActuationQueue) {
         self.targets.clear();
+        self.hint_targets.clear();
         if input_manager::menu_injection_state() == Some(false) {
             if !ROWS_SEAM_WARNED.swap(true, Ordering::Relaxed) {
                 log_warn!(
@@ -222,22 +253,59 @@ impl Operator {
                 .zip(bands)
                 .map(|((row, rect), band)| RowTarget { row, rect, band })
                 .collect();
+            let drawn: Vec<hints::HintDraw> = snap
+                .hints
+                .as_ref()
+                .map(|h| {
+                    h.iter()
+                        .map(|d| hints::HintDraw {
+                            text: d.text.clone(),
+                            x: d.x,
+                            y: d.y,
+                            w: d.w,
+                            h: d.h,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let found = hints::targets(&drawn);
+            let rects: Vec<rows::Rect> = found
+                .iter()
+                .map(|h| {
+                    let a = map.at_screen_percent(h.rect.0, h.rect.1);
+                    let b = map.at_screen_percent(h.rect.2, h.rect.3);
+                    (a.x, a.y, b.x, b.y)
+                })
+                .collect();
+            let bands = hints::bands(&rects, HINT_PAD);
+            self.hint_targets = found
+                .into_iter()
+                .zip(rects)
+                .zip(bands)
+                .map(|((hint, rect), band)| HintTarget { hint, rect, band })
+                .collect();
         }
         let shape = (
             snap.node,
             self.targets.len(),
             self.targets.iter().filter(|t| t.row.enabled).count(),
             snap.drawn.is_some(),
+            self.hint_targets
+                .iter()
+                .filter(|h| h.hint.combo.is_some())
+                .count(),
         );
         if shape != self.logged {
             self.logged = shape;
             if touch_input::log_input() {
                 log_info!(
-                    "TouchControls: operator rows on {} ({:?}): {} ({} stops), draw capture {}",
+                    "TouchControls: operator rows on {} ({:?}): {} ({} stops, {} direct), {} tappable hints, draw capture {}",
                     snap.name,
                     screen,
                     shape.1,
                     shape.2,
+                    self.targets.iter().filter(|t| t.row.enabled && t.row.write).count(),
+                    shape.4,
                     if shape.3 { "on" } else { "off" }
                 );
             }
@@ -351,27 +419,37 @@ impl Operator {
         rows::hit(&rects, &bands, x, y).and_then(|i| self.targets.get(i))
     }
 
+    fn hint_at(&self, x: f32, y: f32) -> Option<&HintTarget> {
+        let rects: Vec<rows::Rect> = self.hint_targets.iter().map(|t| t.rect).collect();
+        let bands: Vec<rows::Rect> = self.hint_targets.iter().map(|t| t.band).collect();
+        hints::hit(&rects, &bands, x, y).and_then(|i| self.hint_targets.get(i))
+    }
+
     /// A contact began at `(x, y)` off the clusters: true (claim it) when
-    /// it is on a row.
+    /// it is on a row or a hint line.
     pub fn row_down(&mut self, contact: u32, x: f32, y: f32) -> bool {
         let Some(node) = self.snap.as_ref().map(|s| s.node) else {
             return false;
         };
-        let Some(target) = self.target_at(x, y).map(|t| t.row.target) else {
-            return false;
+        let what = match self.target_at(x, y) {
+            Some(t) => Pressed::Row(t.row.target),
+            None => match self.hint_at(x, y) {
+                Some(h) => Pressed::Hint(h.hint.text.clone()),
+                None => return false,
+            },
         };
-        self.pressed = Some((contact, target, node));
+        self.pressed = Some((contact, what, node));
         true
     }
 
     /// Whether `contact` is on a row.
     pub fn owns_contact(&self, contact: u32) -> bool {
-        self.pressed.is_some_and(|(c, _, _)| c == contact)
+        self.pressed.as_ref().is_some_and(|(c, _, _)| *c == contact)
     }
 
     /// The row contact ended (`tapped` = a Tap).
     pub fn row_end(&mut self, contact: u32, tapped: bool, now: u64, out: &mut ActuationQueue) {
-        let Some((c, target, node)) = self.pressed else {
+        let Some((c, what, node)) = self.pressed.clone() else {
             return;
         };
         if c != contact {
@@ -383,6 +461,15 @@ impl Operator {
         }
         let Some(snap) = self.snap.clone() else {
             return;
+        };
+        let target = match what {
+            Pressed::Row(t) => t,
+            Pressed::Hint(text) => {
+                if snap.node == node {
+                    self.hint_tap(&text, now, out);
+                }
+                return;
+            }
         };
         let Some(t) = self
             .targets
@@ -442,6 +529,77 @@ impl Operator {
         }
     }
 
+    /// A tap on the hint line shown as `text` (R91).
+    fn hint_tap(&mut self, text: &str, now: u64, out: &mut ActuationQueue) {
+        let Some(h) = self.hint_targets.iter().find(|h| h.hint.text == text) else {
+            return;
+        };
+        let Some(combo) = h.hint.combo else {
+            if touch_input::log_input() {
+                log_info!(
+                    "TouchControls: operator hint \"{}\" names no button set -- ignored",
+                    text
+                );
+            }
+            return;
+        };
+        if self
+            .last_hint_ms
+            .is_some_and(|t| now.saturating_sub(t) < hints::HINT_INTERVAL_MS)
+        {
+            return;
+        }
+        self.step = None;
+        self.watch = None;
+        let sent = self.send_combo(&combo, out);
+        if sent {
+            self.last_hint_ms = Some(now);
+        }
+        log_info!(
+            "TouchControls: operator hint \"{}\" -> {:?}{}",
+            text,
+            combo,
+            if sent {
+                ""
+            } else {
+                " (not sent: seam busy or unavailable)"
+            }
+        );
+    }
+
+    fn send_combo(&mut self, c: &Combo, out: &mut ActuationQueue) -> bool {
+        if c.operator() {
+            let mut inputs = Vec::with_capacity(2);
+            match c.test {
+                Some(TestPress::Edge) => inputs.push(OperatorInput::Test),
+                Some(TestPress::Held) => inputs.push(OperatorInput::TestHeld),
+                None => {}
+            }
+            if c.service {
+                inputs.push(OperatorInput::Service);
+            }
+            return input_manager::request_operator_pulses(&inputs);
+        }
+        match c.start {
+            [true, true] => input_manager::request_menu_chord(
+                Some(input_manager::MenuButton::Start),
+                Some(input_manager::MenuButton::Start),
+            ),
+            [p1, p2] if p1 != p2 => {
+                let side = usize::from(p2);
+                if !input_manager::menu_requests_idle(side) {
+                    return false;
+                }
+                out.push(ActuationCmd::MenuPulse {
+                    side,
+                    button: MenuButton::Start,
+                });
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn move_to(&mut self, snap: &Snapshot, row: &Row, index: usize, now: u64) {
         self.step = None;
         self.watch = None;
@@ -485,11 +643,18 @@ impl Operator {
 
     /// The pressed row's rect (the feedback highlight), canvas.
     pub fn highlight(&self) -> Option<(f32, f32, f32, f32)> {
-        let (_, target, _) = self.pressed?;
-        self.targets
-            .iter()
-            .find(|t| t.row.target == target && t.row.enabled)
-            .map(|t| t.rect)
+        match &self.pressed.as_ref()?.1 {
+            Pressed::Row(target) => self
+                .targets
+                .iter()
+                .find(|t| t.row.target == *target && t.row.enabled)
+                .map(|t| t.rect),
+            Pressed::Hint(text) => self
+                .hint_targets
+                .iter()
+                .find(|h| h.hint.text == *text && h.hint.combo.is_some())
+                .map(|h| h.rect),
+        }
     }
 
     pub fn reset(&mut self) {
@@ -498,6 +663,8 @@ impl Operator {
         self.step = None;
         self.watch = None;
         self.targets.clear();
+        self.hint_targets.clear();
+        self.last_hint_ms = None;
         self.snap = None;
         self.focus = None;
     }

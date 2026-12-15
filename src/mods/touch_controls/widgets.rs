@@ -320,6 +320,9 @@ fn smx_uv(c: SmxCell) -> ([f32; 4], [f32; 4]) {
             smx_atlas::KEY_PRESSED,
         ),
         SmxCell::Card => (smx_atlas::UTIL_CARD, smx_atlas::UTIL_PRESSED),
+        SmxCell::Hide => (smx_atlas::UTIL_HIDE, smx_atlas::UTIL_PRESSED),
+        SmxCell::Clear => (smx_atlas::UTIL_CLEAR, smx_atlas::UTIL_PRESSED),
+        SmxCell::Cancel => (smx_atlas::UTIL_CANCEL, smx_atlas::UTIL_PRESSED),
         SmxCell::Menu { .. } => (smx_atlas::MENU_OFF, smx_atlas::MENU_PRESSED),
     }
 }
@@ -335,6 +338,7 @@ fn label_cell(l: Label) -> Option<([f32; 4], f32)> {
         Label::Clear => atlas::LABEL_CLEAR,
         Label::Enter => atlas::LABEL_ENTER,
         Label::InsertCard => atlas::LABEL_INSERT_CARD,
+        Label::Hide => atlas::LABEL_HIDE,
         Label::Digit(d) => *atlas::DIGITS.get(usize::from(d))?,
         Label::DoubleZero => atlas::LABEL_DOUBLE_ZERO,
         Label::Up => atlas::LABEL_UP,

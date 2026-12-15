@@ -46,8 +46,8 @@ signatures changed → the step's harness legs green.
 - [x] Step 25: Operator and session utilities — coin / service / TEST, END SESSION (sweep G-P0-1, G-P1-9, G-P2-7)
 - [x] Step 26: Playtest fixes — SMX-style pad, payment tap-again, direct option tabs, mod-menu value affordances (Amendment 5: R80–R84)
 - [x] Step 27: Tappable operator-menu rows (Amendment 5: R85)
-- [ ] Step 28: Operator instant select + exit hints; SMX-complete touch pad (Amendment 6: R90–R92)
-- [ ] Step 29: Direct options-tab jump; lane cover by direct drag (Amendment 6: R93, R94)
+- [x] Step 28: Operator instant select + exit hints; SMX-complete touch pad (Amendment 6: R90–R92)
+- [x] Step 29: Direct options-tab jump; lane cover by direct drag (Amendment 6: R93, R94)
 - [x] Step 99: Final live playtest (one agent run, full touch-only session) and morning report
 
 ---
@@ -597,6 +597,18 @@ Each listed step also delivers these gap ids (details, routes and derivations in
 **Integration.** `ark_test_menu` hint capture + guarded Instance writes; `input_manager` multi-pulse + TEST level + chord; operator controller; pad + widgets.
 
 **Demo.** Tap GAME OPTIONS from I/O CHECK: the cursor jumps; open INPUT CHECK and tap "TEST + SERVICE BUTTON = EXIT"; show the pad without a card id: HIDE OVERLAY above the pinpad, no gap.
+
+## Step 29: Direct options-tab jump; lane cover by direct drag (Amendment 6: R93, R94)
+
+**Objective.** An options-overlay tab tap lands on its tab at once (no visible walk), and a vertical drag on a player's lane half puts that player's lane-cover edge under the finger.
+
+**Guidance.** Research `.agents/scratchpad/2026-12-14-touchscreen-research/H_tabs_and_lane_cover.md`. R93: the tab is an `OptionTab` whose live tab is a cursor at `*(tab + state)`; LEFT / RIGHT / START all call `move_cursor(cursor, steps)`, which only writes the index and value — the tab's own next `onUpdate` runs its change callback once (the hooked `tab_filter_fn`). Derive `OptionTab::onUpdate` (AOB, = `ui_vt_option_tab` slot 7) → the state disp32 → `settle_cursor` (its first CALL) → `move_cursor` (the CALL after `MOV EDX,1`, = its own AOB). A new executor command, behind the tab-row selection (same frame, `After … Landed`), re-validates the tab, finds the enabled slot whose value is the target and calls `move_cursor` once with the enabled-slot count (pure plan in `options_logic`); never call the filter directly. Any miss (anchors, lock, slot, the value not landing) falls back to today's LEFT / RIGHT walk. The stock tab sound is not played (A5). R94: a new `services::lane_cover` is the sole owner of `CoverActor::onUpdate` (AOB, = RTTI slot 6); after the original it publishes the actor's per-side state (kind, active, visible, layer height) and applies a pending finger target there through the game's `node_send_message(actor, 0x1041, Δ)` — two messages (clamp to 0, then the value; kind 1 mirrored) so the current value is never read; fields and `node_send_message` derived from the actor's own update / message / terminate bodies. Gameplay requests drags only with `gameplay_lane_gestures` on; a drag whose slop exit is more vertical than horizontal, on a side whose cover is shown, is a cover drag (its follow-up swipe is dropped); everything else keeps the swipes (the router now delivers the Swipe that follows a DragEnd). Step 24's swipe-to-step is removed; the two-finger toggle stays.
+
+**Tests.** `options_logic` (enabled-slot jump steps), `lane_cover_logic` (finger y → value per kind, nearest edge for both covers, the two-message landing), `gameplay_logic` (drag classification, side rule, swipe suppression); the sweep (new names on all 7 builds; shape_diff for the match+N reads).
+
+**Integration.** `ui_tree` tab jump + actuation command; `services::lane_cover` requested by touch controls; gameplay controller + router.
+
+**Demo.** Tap tab 5 from tab 1: tab 5 appears with no intermediate tab. Mid-song with SUDDEN+ drag the cover edge up and down under a finger.
 
 ## Step 99: Final live playtest and morning report
 

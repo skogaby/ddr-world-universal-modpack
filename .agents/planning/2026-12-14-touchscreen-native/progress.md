@@ -1,11 +1,11 @@
 # Progress: Touch Controls
 
 Updated: 2026-12-15
-Status: Step 27 of 27 done — all steps done (uncommitted; Step 99, the final playtest, remains)
-NEXT ACTION: maintainer playtest of Step 27 (TEST-menu row taps), then Step 99 — the final live
-playtest and morning report (`implementation/plan.md`).
+Status: Step 29 of 29 done (uncommitted); Step 99 (the final playtest) next
+NEXT ACTION: Step 99 — the final live playtest (`implementation/plan.md` Step 99); include the
+Step 29 checklist below (versus / doubles / HIDDEN+SUDDEN+ / reverse lane drags were not live).
 Resume protocol: read this file, then `implementation/plan.md` (checklist +
-step), `design/detailed-design.md` (approved incl. Amendments 1–5) and
+step), `design/detailed-design.md` (approved incl. Amendments 1–6) and
 `idea-honing.md` (D1–D34, E1–E13). Background research:
 `docs/touchscreen_native_research.md`.
 
@@ -450,6 +450,66 @@ step), `design/detailed-design.md` (approved incl. Amendments 1–5) and
   Open: the 4:3 / SD letterbox percent base (rows map through `CanvasMap::at_screen_percent`);
   the clock's EXIT while unset, ecomode's own cursor rules (writes assumed harmless).
 
+- Step 28 operator instant select + exit hints, SMX-complete pad (Amendment 6, R90–R92;
+  uncommitted): **R90** `operator_rows_logic::{Row::write, static_action, move_how, WriteWatch}` —
+  an Instance-menu row is written directly only when drawn white with its own label and a static
+  action (never `event_mode` / `game_mode` / `<EX SCORE>`, never the red cursor row or the tree
+  fallback); `ark_test_menu::request_menu_cursor` re-checks the item from the tree + the latest
+  capture on the ark thread (`ark_test_menu_logic::instance_write_safe`), else drops; the
+  controller steps when the cursor did not arrive within 4 ark frames. **R91** new pure
+  `controllers/operator_hints_logic.rs` (gamemdx `TOUCH …` rewrite table, token parser, bands /
+  hit); the capture keeps `y ≥ 85 %` lines as `Snapshot::hints`; `input_manager`
+  `OperatorInput::TestHeld` (TEST level `+0x617` from `arkMDXGetTestButton`'s hold slot,
+  `ark_operator_logic::test_level_ok`, mirrored in `ark_check.py`), `request_operator_pulses`
+  (one atomic mask = one IO frame), `request_menu_chord` (`menu_pacing::Chord`, both players'
+  buttons on one frame); hints tap after rows, 500 ms apart. **R92** `PadKey::Hide`, column HIDE /
+  [CARD] / pinpad (up into the card slot without a card) / [CLEAR, CANCEL] with SMX stack gaps;
+  `SmxCell::{Hide, Clear, Cancel}`; `gen_smx_overlay_atlas.py` places `util_clear` /
+  `util_cancel` in free atlas space (size + earlier cells / UVs unchanged), touch atlas
+  `LABEL_HIDE` (fallback). README rows. Harness touch 441; `cargo check` 0 warnings; fmt; `ONLY=dll
+  ./build.sh` + `ONLY=dll ./build_win7.sh` clean; sweep ALL GREEN (40 gaps, unchanged; no
+  `signatures.rs` change), ark leg TEST level +0x617 ×5 (20250805 n/a). Tasks
+  `.agents/tasks/2026-12-14-touchscreen-native/step28/`, records `.agents/scratchpad/
+  2026-12-14-touchscreen-native/{operator-instant-select,tappable-exit-hints,
+  smx-complete-touch-pad}/`. Not live: the P1 + P2 START CLEAR chord (would clear the real panel
+  counters), PIN-step CLEAR / CANCEL.
+
+- Step 29 direct tab jump + lane cover drag (Amendment 6, R93 / R94; uncommitted): **R93**
+  AOBs `option_tab_update` (= `ui_vt_option_tab` slot 7) and `option_cursor_move`;
+  `derive_option_tab_cursor` (state disp32 0x1f8, `settle_cursor` = CALL at +16, its `MOV
+  EDX,1` CALL = move_cursor, 7 cursor-field accesses in order) → `option_tab_cursor_layout()`;
+  new `ui_tree::option_tab::option_tab_jump` (re-validated OptionTab, probed cursor, refuses
+  locked / no enabled target slot, one panic-contained `move_cursor(steps)`, value confirmed);
+  pure `options_logic::cursor_jump_steps` (enabled slots straight across);
+  `ActuationCmd::OptionTabJump { tab, side, target, walk }` behind the tab-row selection (After
+  Landed, same frame), refused → the R82 LEFT / RIGHT walk; `OptionTap::TabJump` carries the
+  tab. **R94** AOB `cover_actor_update`; `derive_lane_cover` (RTTI vtable slot 6 = it; owner /
+  active / `node_send_message` from its bytes, kind / visible / the kind-1 negate from slot 8,
+  the layer vectors from slot 5) → `lane_cover_layout()`; new `services::lane_cover` (sole
+  `CoverActor::onUpdate` detour, installed by touch controls' enable; after the original:
+  per-player kind / active / shown + timestamp, a pending finger y → `lane_cover_logic::
+  target_percent` with the live layer height → two `0x1041` messages (clamp to 0, then the
+  value; kind 1 mirrored) only when the value changes); pure `services/lane_cover_logic.rs`;
+  `gameplay_logic`: drags requested with the lane gestures, `LaneDrags` (vertical slop exit +
+  shown cover = cover drag; its Swipe swallowed), vertical swipes map to nothing (Step 24's
+  CoverMove / `COVER_MOVE_HOLD_MS` removed); router: the Swipe right after its own DragEnd is
+  delivered (`drag_ended`). Menu row help + README rows. Harness touch 455; `cargo check` 0
+  warnings; fmt; `ONLY=dll ./build.sh` + `ONLY=dll ./build_win7.sh` clean; sweep ALL GREEN ×7
+  (40 gaps, unchanged; the 13 new names on all 7 builds incl. 20261124), shape_diff: only
+  `option_tab_update` diverges, at +0xC7 on 20250805 / 20260224 (past the function; reads at
+  +12 / +16). Tasks `.agents/tasks/2026-12-14-touchscreen-native/step29/`, records
+  `.agents/scratchpad/2026-12-14-touchscreen-native/{direct-tab-jump,lane-cover-drag}/`.
+
+## Step 29 playtest checklist (not covered live)
+
+- Versus: both halves dragging their own covers at once; P1 vs bot (the bot's cover never
+  moves). Doubles (one actor, P1's option; drag anywhere). HIDDEN+ (kind 0, top cover),
+  HIDDEN+SUDDEN+ (the nearer edge; both meet at the centre), reverse scroll (kind swaps).
+- The dragged value persists to the next stage (the `0x1043` restore) and, after the session
+  saves, to the next credit. A real touchscreen: does the slop-exit direction pick cover drags
+  vs Quick Restart / Fail swipes reliably (tune: `gameplay_logic::is_vertical`)?
+- Options tab jump in versus (each form its own cursor), and on dan break time.
+
 ## Step 26 → notes for Step 27 (R85, tappable operator-menu rows)
 
 - Live 2026-12-15 (16:9, 1280-canvas): MAIN MENU rows are plain ark text at x ≈ 553–714, first
@@ -473,6 +533,30 @@ step), `design/detailed-design.md` (approved incl. Amendments 1–5) and
 - Nothing (all uncommitted; maintainer commits).
 
 ## Deploy & test log
+
+- 2026-12-15 Step 29 live check (Mac CrossOver, 16:9, no other game running, ~8 min, temporary
+  `debug_input_file` / `log_input`; `gameplay_lane_gestures` was already on): boot logs every new
+  derivation (`option_tab_state_offset` 0x1F8, `option_tab_move_cursor`, the `lane_cover_*`
+  set) and `LaneCover: … detour installed`; UiTree `tab jump=true`. Options: header taps 1→3,
+  3→6 (focus on LANE COVER: `GridSelect [0]` then the jump), 6→1 → `OptionTabJump … -> Changed`,
+  the target tab drawn with no intermediate tab. LANE COVER set to SUDDEN+ by touch; in the song
+  `cover actor P1 kind Bottom, layer height Some(720)`; a vertical drag → value 18…58 frame by
+  frame, the cover's edge drawn under the finger (value 58 → edge ≈ canvas 303, finger 306); a
+  two-finger tap hid / showed the cover; a drag while hidden did nothing; a sideways drag = Quick
+  Restart (`Swipe Left -> pinpad 1`, in-place reset — the router's DragEnd → Swipe hand-off).
+  No WARN / panic. Restored the test card's LANE COVER to OFF (its cover value is left at 31).
+  New DLL left deployed; mod-config restored byte-for-byte (sha1 2c3a5ca0…).
+
+- 2026-12-15 Step 28 live check (Mac CrossOver, 16:9, the maintainer's game had exited, ~8 min,
+  temporary `debug_input_file` / `log_input` / `operator_actions`, then `smx_hardware.p1card`
+  blanked for one boot): boot logs TEST level +0x617; MAIN MENU "18 (17 stops, 15 direct), 3
+  tappable hints"; GAME OPTIONS / I/O CHECK / ioCheck rows written directly ("selected
+  directly"), GAME MODE stepped then left the menu; "TEST BUTTON = SELECT ITEM" → cursor +1;
+  INPUT CHECK and FOOT PANEL CHECK exited by tapping "TEST + SERVICE BUTTON = EXIT"; pad with a
+  card = HIDE OVERLAY / INSERT CARD / pinpad in SMX art, HIDE → hidden; without a card the pinpad
+  sits right below HIDE OVERLAY. No panic / new WARN. New DLL + `data_mods/touch_controls/` +
+  `data_mods/smx_hardware/smx_overlay_atlas.png` left deployed; mod-config restored byte-for-byte
+  (sha1 2c3a5ca0…).
 
 - 2026-12-15 Step 27 live check (Mac CrossOver, 16:9, no other game running, ~10 min, temporary
   `debug_input_file` / `operator_actions` / `log_input`): boot logs the three draw callbacks, the
@@ -1223,6 +1307,23 @@ Log: `InputManager: operator fields derived (coin edge +0x60a, …)` at the lazy
 - 20250805 ark: the operator rows never show (layout WARN mentions operator injection).
 
 ## Deviations & open questions
+
+- Step 29 (recorded):
+  - **R93 sound.** The direct move plays no tab sound (stock LEFT / RIGHT play
+    `se_common_move_01`; no cheap existing SE route — `MoveSound` is the wheel's). Research A5.
+  - **R94 two messages, no read.** The cover value is never read: the first `0x1041` clamps it
+    to 0, the second sets the target (research's "zero-getter alternative"; avoids the Option
+    pointer anchors). Sent only when the target value changes; both land before the frame draws.
+  - **R94 disambiguation.** A drag is a cover drag when its slop exit is more vertical than
+    horizontal (`|dy| > |dx|`) and the side's cover is shown; a horizontal or diagonal start
+    stays a swipe (Quick Restart / Fail), and a hidden / absent cover leaves every drag to the
+    swipes. Side = the swipe rule (only human side anywhere, versus = the half the drag began
+    in, never the bot) — "your own lane half" in versus, anywhere when alone.
+  - **R94 absolute.** The edge jumps under the finger at the drag start (absolute, per D52), then
+    follows it; both covers (HIDDEN+SUDDEN+) take the nearer edge (`min(y, h − y)`).
+  - **Router.** With drag and swipe both requested the recognizer ends a swipe as DragEnd then
+    Swipe; the router used to close the contact at the DragEnd and drop the Swipe. It now hands
+    the Swipe that immediately follows its own DragEnd to the controller.
 
 - Step 25 (recorded):
   - **Coin = edge byte + counter.** Credits come from the counter-delta slot (+0xD0), not the

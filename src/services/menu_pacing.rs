@@ -381,11 +381,11 @@ impl Chord {
                 }
             }
             None => {
-                let blocked = (0..2).any(|p| {
-                    let m = self.masks[p];
-                    let other = busy[p] | self.last_busy[p];
-                    other & (m | opposites(m)) != 0
-                });
+                let blocked = self
+                    .masks
+                    .iter()
+                    .zip(busy.iter().zip(self.last_busy.iter()))
+                    .any(|(m, (b, l))| (b | l) & (m | opposites(*m)) != 0);
                 if !blocked {
                     self.held = Some((now_ms, 1));
                     self.masks

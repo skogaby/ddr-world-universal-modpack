@@ -50,7 +50,9 @@
 //! select's input state / panel tree, the language window and the game's
 //! language step), `afp_inspector` + pure `afp_inspector_logic` (the
 //! operator-only libafp inspector, R59: libafp's internal point hit-test,
-//! original libafp 2.13.7t1 only, inert elsewhere).
+//! original libafp 2.13.7t1 only, inert elsewhere), `option_tab` (the
+//! options overlay's tab cursor moved with the game's own `move_cursor`,
+//! R93).
 
 pub mod afp_bounds;
 pub mod afp_inspector;
@@ -61,6 +63,7 @@ pub mod component;
 pub mod eam_entry;
 pub mod entry;
 pub mod key_gate;
+pub mod option_tab;
 pub mod payment;
 pub mod results;
 pub mod walk;
@@ -84,6 +87,7 @@ pub use entry::{
     language_actor, language_jump, language_window, mode_screen, mode_select_available, ModeScreen,
 };
 pub use key_gate::KeyReject;
+pub use option_tab::{option_tab_jump, option_tab_jump_available};
 pub use payment::{payment_jump, payment_jump_available, payment_windows, PaymentWindow};
 pub use results::{result_available, result_move_tab, result_screen, result_tabs, ResultScreen};
 pub use walk::{Budget, Rect};
@@ -200,6 +204,7 @@ pub fn init(signatures: &SignatureStore, module: &GameModule) -> bool {
         language: signatures.language_window_layout(),
         payment: signatures.payment_window_layout(),
         eam: signatures.eam_entry_layout(),
+        option_tab: signatures.option_tab_cursor_layout(),
     };
     // The shared update must be Component's own slot 5.
     // SAFETY: the vtable was RTTI-resolved inside gamemdx with 8 in-module slots.
@@ -222,7 +227,7 @@ pub fn init(signatures: &SignatureStore, module: &GameModule) -> bool {
     }
     let _ = CTX.set(ctx);
     log_info!(
-        "UiTree: ready ({} classes, cur_index={}, names={}, song-select view link={}, clip bounds={}, grid select={}, music panel ready/grid={}/{}, difficulty active={}, folder ready/frame={}/{}, grid follow={}, dispatcher gates={}, filter ready/focus={}/{}, sort bar={}, result screen={}, mode select={}, language jump={}, payment={}/{}, e-amusement entry={})",
+        "UiTree: ready ({} classes, cur_index={}, names={}, song-select view link={}, clip bounds={}, grid select={}, music panel ready/grid={}/{}, difficulty active={}, folder ready/frame={}/{}, grid follow={}, dispatcher gates={}, filter ready/focus={}/{}, sort bar={}, result screen={}, mode select={}, language jump={}, payment={}/{}, e-amusement entry={}, tab jump={})",
         classes_n,
         signatures.grid_cur_index_offset().is_some(),
         signatures.component_name_offset().is_some(),
@@ -246,7 +251,8 @@ pub fn init(signatures: &SignatureStore, module: &GameModule) -> bool {
         signatures
             .payment_window_layout()
             .is_some_and(|l| l.move_fn.is_some()),
-        signatures.eam_entry_layout().is_some()
+        signatures.eam_entry_layout().is_some(),
+        signatures.option_tab_cursor_layout().is_some()
     );
     true
 }

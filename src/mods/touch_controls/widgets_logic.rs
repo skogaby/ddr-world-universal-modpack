@@ -51,10 +51,17 @@ pub enum SmxCell {
     Key(u8),
     /// The INSERT CARD utility button.
     Card,
+    /// The HIDE OVERLAY utility button.
+    Hide,
+    /// The CLEAR / CANCEL utility buttons (the touch pad's PIN keys, R92).
+    Clear,
+    Cancel,
     /// A menu-nav button face: a `diamond` (U / D / L / R, drawn turned 45°
     /// at [`DIAMOND_DRAW_SCALE`] of its hit cell, as the SMX overlay draws
     /// them) or the START square (drawn on its rect).
-    Menu { diamond: bool },
+    Menu {
+        diamond: bool,
+    },
 }
 
 /// A diamond's drawn square side per hit-cell side: the SMX diamonds are
@@ -78,7 +85,9 @@ impl SmxCell {
         match self {
             SmxCell::Key(_) => Body::Key,
             SmxCell::Card | SmxCell::Menu { diamond: false } => Body::Primary,
-            SmxCell::Menu { diamond: true } => Body::Secondary,
+            SmxCell::Menu { diamond: true } | SmxCell::Hide | SmxCell::Clear | SmxCell::Cancel => {
+                Body::Secondary
+            }
         }
     }
 }
@@ -104,6 +113,7 @@ pub enum Label {
     Clear,
     Enter,
     InsertCard,
+    Hide,
     /// `0..=9`.
     Digit(u8),
     DoubleZero,
@@ -464,6 +474,9 @@ mod tests {
     fn smx_cells_fall_back_to_touch_bodies() {
         assert_eq!(Body::Smx(SmxCell::Key(3)).touch_body(), Body::Key);
         assert_eq!(Body::Smx(SmxCell::Card).touch_body(), Body::Primary);
+        for c in [SmxCell::Hide, SmxCell::Clear, SmxCell::Cancel] {
+            assert_eq!(Body::Smx(c).touch_body(), Body::Secondary);
+        }
         assert_eq!(Body::Secondary.touch_body(), Body::Secondary);
         assert_eq!(
             Body::Smx(SmxCell::Menu { diamond: true }).touch_body(),

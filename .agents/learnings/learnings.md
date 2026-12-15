@@ -2264,3 +2264,34 @@ have U+2039/U+203A, but `2d_font_ui` and `2d_font_ark_system` do not, and the fo
 uses is a captured pointer of unknown identity. Use ASCII `<` `>` (present in every font; the
 PLAYER selector already draws them). Check any non-ASCII glyph with the KBF reader in
 `scripts/gen_title_glyph_table.py` (`font_codes`) against every `data/arc/2d_font_*.arc` first.
+
+## Ark TEST menu: never write a disabled Instance-menu row; the first draw after a node change is stale (2026-12-15)
+
+`ArkTestModeInstance::activateItem` (main menu, I/O CHECK) steps the cursor by the frame's press
+delta and repeats while the item is missing / disabled — with no press on such a row it never
+returns (the game thread hangs). Its predicate is exactly what `updateItemColors` draws grey, but
+`event_mode` / `game_mode` depend on free play and busy flags that can flip between a capture and
+a write, and a red row (the cached cursor) says nothing. Only write a row drawn white with its own
+label and a static action, re-checked on the ark thread (`ark_test_menu_logic::
+instance_write_safe`). Also: the first draw after a menu → menu switch still uses the previous
+node's cached item count / cursor (`field_214` / `field_210`) — only that many rows are drawn,
+the old cursor index red; do not read row counts or the cursor from that frame's colours.
+
+## Touch: a controller asking for drag AND swipe gets DragEnd, then Swipe, for one contact (2026-12-15)
+
+`touch_input::gesture` ends a dragged contact whose geometry is a swipe with `DragEnd` and then
+that contact's `Swipe`. The touch-controls router closes a contact on `DragEnd`, so before Step 29
+it dropped every such Swipe as "not live" — any controller requesting both shapes silently lost
+its swipes (gameplay's lane drags would have killed Quick Restart / Fail). The router now keeps
+the contact a `DragEnd` just closed (`drag_ended`) for the very next event and delivers its Swipe.
+A controller that turns a drag into something else must swallow that trailing Swipe itself
+(`gameplay_logic::LaneDrags::swallow_swipe`).
+
+## CoverActor: move the lane cover with two 0x1041 messages, never read the value (2026-12-15)
+
+`CoverActor::onReceiveMessage(0x1041, Δ)` adds Δ (negated for the bottom-only kind 1) to the
+player's cover value, clamps (0..100, 0..50 for both covers), writes it through the option setter
+and re-places the layers at once — only while the cover is shown. To land on an absolute value
+without the Option pointer: send −1000 (kind 1: +1000) then +p (kind 1: −p) in the same update;
+only the final placement is drawn. Edges: top `h·p/100`, bottom `h − h·p/100`, `h` = the layer's
+`afp_layer_get_info` height (720 live on the Mac).

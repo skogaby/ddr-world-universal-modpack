@@ -14,6 +14,12 @@ Outputs:
 Deterministic: same inputs => same bytes. Rerun after editing and commit
 both outputs. Cells are drawn at 2-3x their display size for crispness.
 
+Cells added after the first layout (EXTRA_CELLS: the touch pad's CLEAR /
+CANCEL utility buttons) go into transparent space the shelf packer left
+free, so the atlas size and every earlier cell (pixels and UVs) stay
+exactly as they were — a DLL / PNG version mismatch never misplaces the
+SMX overlay's own cells.
+
 Usage: python3 scripts/gen_smx_overlay_atlas.py
 """
 
@@ -253,6 +259,38 @@ def build_cells() -> list[Cell]:
     return cells
 
 
+def build_extra_cells() -> list[Cell]:
+    """Cells placed into the packed atlas's free space (module doc)."""
+    util_font = ImageFont.truetype(str(FONT_PATH), UTIL_H * 26 // 60)
+    return [
+        Cell("util_clear", utility_button(UTIL_W, UTIL_H, "CLEAR", util_font)),
+        Cell("util_cancel", utility_button(UTIL_W, UTIL_H, "CANCEL", util_font)),
+    ]
+
+
+def place_free(placed: list[Cell], extra: list[Cell], aw: int, ah: int) -> None:
+    """Place each extra cell at the first (top-to-bottom, left-to-right)
+    position inside the atlas where it and its PAD gutter overlap no
+    placed cell. Raises when one does not fit (the atlas must not grow)."""
+
+    def free(x: int, y: int, w: int, h: int) -> bool:
+        for c in placed:
+            cw, ch = c.img.size
+            if (x < c.x + cw + PAD and c.x < x + w + PAD
+                    and y < c.y + ch + PAD and c.y < y + h + PAD):
+                return False
+        return True
+
+    for e in extra:
+        w, h = e.img.size
+        spot = next(((x, y) for y in range(0, ah - h + 1, 2)
+                     for x in range(0, aw - w + 1, 2) if free(x, y, w, h)), None)
+        if spot is None:
+            raise SystemExit(f"no free atlas space for {e.name} ({w}x{h})")
+        e.x, e.y = spot
+        placed.append(e)
+
+
 def pack(cells: list[Cell], atlas_w: int = 512) -> tuple[int, int]:
     """Shelf-pack the cells left-to-right, top-to-bottom."""
     x = y = shelf_h = 0
@@ -271,6 +309,7 @@ def pack(cells: list[Cell], atlas_w: int = 512) -> tuple[int, int]:
 def main() -> None:
     cells = build_cells()
     aw, ah = pack(cells)
+    place_free(cells, build_extra_cells(), aw, ah)
     atlas = Image.new("RGBA", (aw, ah), (0, 0, 0, 0))
     for c in cells:
         atlas.paste(c.img, (c.x, c.y))

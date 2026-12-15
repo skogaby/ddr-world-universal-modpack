@@ -68,6 +68,10 @@ LABELS = [
     ("RESET", "RESET"),
 ]
 ARROWS = ["UP", "DOWN", "LEFT", "RIGHT"]
+# Labels added later, packed after the arrows (earlier cells keep their place).
+EXTRA_LABELS = [
+    ("HIDE", "HIDE"),
+]
 
 # Body styles: (top colour, bottom colour, border colour, highlight alpha).
 BODIES = {
@@ -218,6 +222,9 @@ def main() -> None:
         out.append(f"pub const LABEL_{name}: ([f32; 4], f32) = ({uv(x, y, w, h)}, {w / h:.6});")
     for name in ARROWS:
         x, y, w, h = pk.put(arrow_cell(name))
+        out.append(f"pub const LABEL_{name}: ([f32; 4], f32) = ({uv(x, y, w, h)}, {w / h:.6});")
+    for name, text in EXTRA_LABELS:
+        x, y, w, h = pk.put(text_cell(text, font))
         out.append(f"pub const LABEL_{name}: ([f32; 4], f32) = ({uv(x, y, w, h)}, {w / h:.6});")
     out.append("")
     out.append("/// The digit labels by value.")
