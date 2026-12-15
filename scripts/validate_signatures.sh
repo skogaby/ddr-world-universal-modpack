@@ -50,7 +50,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 CORE="$REPO_ROOT/src/core"
-for f in scanner.rs scene_layout.rs signatures.rs profiling.rs song_limit_sites.rs; do
+for f in entry_steps.rs scanner.rs scene_layout.rs signatures.rs profiling.rs song_limit_sites.rs; do
   [[ -r "$CORE/$f" ]] || die "missing $CORE/$f"
 done
 
@@ -86,6 +86,8 @@ cat >"$HARNESS/src/lib.rs" <<EOF
 //! scripts/validate_signatures.sh; never committed.
 #![allow(dead_code, unused_imports, unused_unsafe, clippy::all)]
 pub mod core {
+    #[path = "$CORE/entry_steps.rs"]
+    pub mod entry_steps;
     pub mod logger;
     pub mod module_resolver;
     #[path = "$CORE/profiling.rs"]
@@ -140,6 +142,9 @@ note "building harness in $HARNESS"
 (cd "$HARNESS" && cargo build --release --quiet 2>&1 | grep -v "^warning" || true)
 BIN="$HARNESS/target/release/sig_harness"
 [[ -x "$BIN" ]] || die "harness build failed (run: cd $HARNESS && cargo build --release)"
+# A failed rebuild leaves the previous binary in place: refuse to sweep with it.
+(cd "$HARNESS" && cargo build --release --quiet >/dev/null 2>&1) \
+  || die "harness build failed -- the previous binary is stale (run: cd $HARNESS && cargo build --release)"
 
 shopt -s nullglob
 DLLS=("$MOD_DIR"/gamemdx*.dll "$MOD_DIR"/*/gamemdx*.dll)

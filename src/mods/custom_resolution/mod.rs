@@ -86,6 +86,13 @@ use plan::{AaPolicy, Aspect, Outcome, Plan, PlanInput, PresentPolicy, SdPresent}
 /// Registry mod id.
 pub const MOD_ID: &str = "custom-resolution";
 
+/// The present mode the engine applies to the 1280×720 canvas (16:9
+/// `Linear` when this mod is off or the plan is stock) — the touch canvas
+/// mapping's input.
+pub fn present_mode() -> crate::services::touch_input::coords::PresentMode {
+    letterbox::effective_present()
+}
+
 /// True once every piece of a non-inert plan landed this boot (mirrors
 /// `CustomResolutionMod::applied` for the static one-shot logger).
 static ACTIVE: AtomicBool = AtomicBool::new(false);

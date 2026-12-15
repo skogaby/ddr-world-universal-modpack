@@ -63,6 +63,7 @@ pub mod split_ssq_auto_discovery;
 pub mod stepmania_packs;
 pub mod timer_freeze;
 pub mod timing_offsets;
+pub mod touch_controls;
 pub mod training_mode;
 pub mod two_player_bpl_mode;
 pub mod webui_options;

@@ -2,7 +2,7 @@
 //!
 //! Buttons render NATIVELY as textured command-list quads (decision D4 —
 //! no separate transparent window), emitted TOPMOST via
-//! `overlay_draw::set_topmost_emitter`: post-dispatcher appends to the
+//! `overlay_draw::add_topmost_emitter` (order 100, drawn last): post-dispatcher appends to the
 //! widget layer's private CommandList draw after (= above) everything —
 //! the mod menu, loading art, all game UI. The touch overlay stands in
 //! for physical cabinet hardware, so it always wins z (deploy #18
@@ -51,6 +51,11 @@ use super::overlay_model::{self, Button, ButtonKind, BIT_COUNT};
 
 /// Master gate (the mod's enable/disable + `overlay_enabled` config).
 static ENABLED: AtomicBool = AtomicBool::new(false);
+/// Our `overlay_draw` topmost emitter id (0 = not registered).
+static TOPMOST_ID: AtomicU32 = AtomicU32::new(0);
+/// Drawn last: the overlay stands in for hardware in front of the screen
+/// (touch feedback 50 and diagnostics 90 draw below it).
+const TOPMOST_ORDER: i32 = 100;
 /// Per-player held-button bitmask (bit = `Button::bit`).
 static HELD: [AtomicU32; 2] = [AtomicU32::new(0), AtomicU32::new(0)];
 /// Per-player overlay visibility (toggle button; starts visible).
@@ -102,12 +107,6 @@ static EPOCH: Lazy<Instant> = Lazy::new(Instant::now);
 
 fn now_ms() -> u64 {
     EPOCH.elapsed().as_millis() as u64
-}
-
-/// Shared monotonic ms clock (touch.rs debounce deadlines use the same
-/// epoch as the press-flash timestamps).
-pub(super) fn clock_ms() -> u64 {
-    now_ms()
 }
 
 /// Minimum visual pressed duration so sub-frame taps still flash.
@@ -182,6 +181,22 @@ pub fn is_visible(player: usize) -> bool {
     VISIBLE[player.min(1)].load(Ordering::Relaxed)
 }
 
+/// Whether the overlay is active (its opacity / scale are then the live
+/// values the touch pad follows, R80).
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
+
+/// Whether `player`'s overlay pinpad is on screen: the overlay is active
+/// and drawing, and that player's buttons are shown (touch-controls hides
+/// its own touch pad for that side meanwhile, R70).
+pub fn pinpad_visible(player: usize) -> bool {
+    player < 2
+        && ENABLED.load(Ordering::Acquire)
+        && TOPMOST_ID.load(Ordering::Acquire) != 0
+        && is_visible(player)
+}
+
 /// Injection-provider read: is `bit` held for `player`? Panic-free, O(1).
 pub fn bit_held(player: usize, bit: u32) -> bool {
     if player >= 2 || bit as usize >= BIT_COUNT {
@@ -213,11 +228,10 @@ pub fn buttons() -> &'static [Button] {
     BUTTONS.get().map(|v| v.as_slice()).unwrap_or(&[])
 }
 
-/// Touch press/release for a button index (from the touch thread).
+/// Touch press/release for a button index (from the touch consumer).
 /// Returns the button plus whether this call was a state EDGE (press
-/// while released / release while pressed). IR-frame flutter re-presses
-/// a button whose deferred release is still pending — the HELD bit
-/// never cleared, so those arrive as `edge == false` and kind-specific
+/// while released / release while pressed). A press of a button another
+/// contact already holds arrives as `edge == false`, so kind-specific
 /// press actions (visibility toggle, card-in) must not re-fire.
 pub fn set_button_state(index: usize, pressed: bool) -> Option<(&'static Button, bool)> {
     let button = buttons().get(index)?;
@@ -251,7 +265,10 @@ pub fn activate(has_card: [bool; 2], opacity: f32, scale_pct: i32) {
     let _ = BUTTONS.set(overlay_model::build_buttons(has_card));
     set_opacity_percent((opacity.clamp(0.0, 1.0) * 100.0).round() as i32);
     SCALE_PCT.store(scale_pct.clamp(50, 150) as u32, Ordering::Relaxed);
-    overlay_draw::set_topmost_emitter(emit_topmost);
+    if TOPMOST_ID.load(Ordering::Acquire) == 0 {
+        let id = overlay_draw::add_topmost_emitter(TOPMOST_ORDER, emit_topmost);
+        TOPMOST_ID.store(id.unwrap_or(0), Ordering::Release);
+    }
     ENABLED.store(true, Ordering::Release);
     log_info!(
         "SmxOverlay: activated ({} buttons, alpha={}, scale={}%, topmost_ready={})",
@@ -268,7 +285,10 @@ pub fn activate(has_card: [bool; 2], opacity: f32, scale_pct: i32) {
 /// Disarm rendering + clear all held state (mod disable).
 pub fn deactivate() {
     ENABLED.store(false, Ordering::Release);
-    overlay_draw::clear_topmost_emitter();
+    let id = TOPMOST_ID.swap(0, Ordering::AcqRel);
+    if id != 0 {
+        overlay_draw::remove_topmost_emitter(id);
+    }
     for p in 0..2 {
         HELD[p].store(0, Ordering::Relaxed);
     }

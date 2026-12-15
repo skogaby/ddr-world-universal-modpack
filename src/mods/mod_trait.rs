@@ -41,19 +41,26 @@ use std::collections::HashMap;
 const LATE_BINDING_MODS: &[&str] = &["folder-expansion", "webui-options"];
 
 /// Mods that default OFF when absent from the config `mods` map (every
-/// other mod defaults ON). Two families belong here:
+/// other mod defaults ON). Three families belong here:
 /// * hardware-specific mods that are meaningless — or actively wrong — on
 ///   cabinets without that hardware (`smx-hardware`);
 /// * pure-preference mods that REMOVE stock information an operator may
 ///   rely on (`hide-bottom-text` blanks the credit / PASELI / ONLINE
-///   readouts) — a fresh install must keep those until the operator opts in.
+///   readouts) — a fresh install must keep those until the operator opts in;
+/// * input mods that change what a touch or click on the game window does
+///   (`touch-controls`) — off until the operator opts in (design R1).
 ///
 /// (`gameplay-timing-fixes` sat here for its first cabinet build; promoted to
 /// default ON 2026-09-10 once the tester run confirmed it — maintainer
 /// decision. `ddr-selection` sat here through its phased rebuild; promoted
 /// to default ON 2026-09-25 — maintainer decision; it changes nothing until a
 /// player picks an era on its option row.)
-pub const DEFAULT_OFF_MODS: &[&str] = &["smx-hardware", "hide-bottom-text", "background-dancers"];
+pub const DEFAULT_OFF_MODS: &[&str] = &[
+    "smx-hardware",
+    "hide-bottom-text",
+    "background-dancers",
+    "touch-controls",
+];
 
 /// Whether a mod is enabled by the config `mods` map (or its default when
 /// the key is absent). The same rule `enable_with_config` applies; exposed so

@@ -15,6 +15,7 @@ pub mod art;
 pub mod audio;
 pub mod crash_handler;
 pub mod deferred_work;
+pub mod entry_steps;
 pub mod frame_pump;
 pub mod geo;
 pub mod hook_transaction;

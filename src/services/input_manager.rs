@@ -16,7 +16,8 @@
 //! 10-key slots are derived per boot from the export wrappers' dispatch
 //! displacement, and every target is range-checked against the ark module:
 //! - the four stage-panel impls (Up/Down/Left/Right) — SMX panel injection;
-//! - the IO dispatcher (+0x28) — menu override words and card-scan episodes.
+//! - the IO dispatcher (+0x28) — menu override words, card-scan episodes and
+//!   operator pulses.
 //!   Installed only when the derived layout matches the verified one (10-key at
 //!   +0x308, panels at +0x310..+0x328), because it writes `MdxHWIO` fields at
 //!   offsets verified only for that layout;
@@ -48,9 +49,20 @@
 //! - [`request_pinpad_pulse`] — a one-shot pinpad key tap, visible to the game
 //!   and the modpack's poll. The consumer calls [`request_pinpad_injection`]
 //!   first so the 10-key detour installs.
+//! - [`request_menu_pulse`] / [`request_menu_hold`] / [`request_menu_steps`]
+//!   — producer-agnostic menu presses (touch controls), paced per player by
+//!   `menu_pacing` (R17) and OR'd into the digest override words alongside
+//!   the SMX provider's. The producer calls [`request_menu_injection`] first
+//!   so the IO-dispatcher detour installs; [`menu_injection_state`] reports
+//!   whether it did.
 //! - [`request_card_scan`] — a card-on-reader episode replayed through the IO
 //!   dispatcher; it only lands while SMX injection is active and the game has
 //!   that player's reader armed.
+//! - [`request_operator_pulse`] — one coin (edge + coin-counter count), one
+//!   SERVICE or one TEST press, written after the IO dispatcher's update
+//!   (fields derived per boot, `ark_operator_logic`). The consumer calls
+//!   [`request_operator_injection`] first; [`operator_injection_state`]
+//!   reports availability (not on the 20250805 ark).
 //! - [`set_injection_provider`] / [`set_injection_active`] — the SMX provider,
 //!   ORed additively into the menu, panel and pinpad reads.
 //!
@@ -64,14 +76,18 @@ use once_cell::sync::Lazy;
 use retour::GenericDetour;
 use std::collections::HashMap;
 use std::ffi::CString;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::core::module_resolver::resolve_ark_module;
 use crate::core::scanner::scan_first_call_rel32;
+use crate::services::ark_operator_logic;
 use crate::services::audio_sync_diag::{self as diag, spans::Scope};
+use crate::services::menu_pacing::{MenuRequest, PlayerPacer};
 use crate::types::buttons::*;
 use crate::{log_info, log_warn};
+
+pub use crate::services::menu_pacing::MenuButton;
 
 use windows::core::PCSTR;
 use windows::Win32::System::LibraryLoader::{GetModuleHandleA, GetProcAddress};
@@ -293,6 +309,141 @@ pub fn request_pinpad_pulse(player: usize, key: usize) {
         return;
     }
     PINPAD_PULSE_DEADLINE[player][key].store(pulse_now_ms() + PINPAD_PULSE_MS, Ordering::Release);
+}
+
+// ── Producer menu presses (generic mod-facing paced API) ────────────
+//
+// The menu-button sibling of the pinpad pulses (design R40): any mod can
+// queue menu presses for a player — touch-controls synthesizes START,
+// LEFT/RIGHT and UP/DOWN from taps. Requests are paced per player by
+// `menu_pacing::PlayerPacer` (R17: 3-frame holds, re-press spacing, START
+// never long unless a hold asks for it, never against an opposite another
+// producer holds) and OR'd into the digest override words by the IO
+// dispatcher detour, independently of the SMX provider and its active gate
+// — exactly the front door the SMX overlay's menu buttons use, so presses
+// reach every screen and the operator menu.
+
+/// One pacer per player, advanced once per dispatcher frame.
+static MENU_PACERS: Lazy<Mutex<[PlayerPacer; 2]>> =
+    Lazy::new(|| Mutex::new([PlayerPacer::new(), PlayerPacer::new()]));
+/// The pacers' output of the last dispatcher frame (a `MenuButton::bit`
+/// mask) — reused when the pacer lock is contended, so the IO path never
+/// blocks.
+static PRODUCER_HELD: [AtomicU8; 2] = [AtomicU8::new(0), AtomicU8::new(0)];
+/// Set once a producer declared itself ([`request_menu_injection`]); the
+/// dispatcher skips the pacers entirely until then.
+static MENU_PRODUCER_WANTED: AtomicBool = AtomicBool::new(false);
+/// The IO-dispatcher detour installed (the menu-injection front door).
+static IO_DISPATCH_INSTALLED: AtomicBool = AtomicBool::new(false);
+static PRODUCER_PRESS_SEEN: AtomicBool = AtomicBool::new(false);
+
+/// Declare that a mod will queue producer menu presses, so the lazy
+/// IO-dispatcher detour installs even when the SMX mod is disabled. Call
+/// from the mod's `enable` (before the first request). One-way for the
+/// process lifetime — the installed detour is pass-through while idle.
+pub fn request_menu_injection() {
+    MENU_PRODUCER_WANTED.store(true, Ordering::Release);
+    AUX_INJECTION_WANTED.store(true, Ordering::Release);
+}
+
+/// `Some(true)` when producer menu presses reach the game, `Some(false)`
+/// when the injection install ran and the IO-dispatcher detour or the
+/// override words are unavailable, `None` before the lazy install ran.
+pub fn menu_injection_state() -> Option<bool> {
+    if !PANEL_IMPL_INSTALL_ATTEMPTED.load(Ordering::Acquire) {
+        return None;
+    }
+    Some(
+        IO_DISPATCH_INSTALLED.load(Ordering::Acquire)
+            && MENU_OVERRIDE_BASE.load(Ordering::Acquire) != 0,
+    )
+}
+
+fn push_menu_request(player: usize, req: MenuRequest) -> bool {
+    if player >= 2 {
+        return false;
+    }
+    let Ok(mut pacers) = MENU_PACERS.lock() else {
+        return false;
+    };
+    pacers.get_mut(player).is_some_and(|p| p.push(req))
+}
+
+/// Queue a short press of `button` for `player` (0/1). False when the
+/// player's queue is full. Any thread.
+pub fn request_menu_pulse(player: usize, button: MenuButton) -> bool {
+    push_menu_request(player, MenuRequest::Pulse(button))
+}
+
+/// Queue a press of `button` held for `ms` (e.g. the 700 ms START that
+/// opens song select's options). Any thread.
+pub fn request_menu_hold(player: usize, button: MenuButton, ms: u32) -> bool {
+    push_menu_request(player, MenuRequest::Hold(button, ms))
+}
+
+/// Queue `count` paced presses of `button` (≥ 100 ms apart). Any thread.
+pub fn request_menu_steps(player: usize, button: MenuButton, count: u32) -> bool {
+    push_menu_request(player, MenuRequest::Steps(button, count))
+}
+
+/// Queue a short press of `first` and `second` together: both go down on
+/// the same dispatcher frame and release together (e.g. the e-amusement
+/// PIN cancel, START + RIGHT on one poll). False when the queue is full or
+/// the buttons are equal / opposites. Any thread.
+pub fn request_menu_combo(player: usize, first: MenuButton, second: MenuButton) -> bool {
+    push_menu_request(player, MenuRequest::Combo(first, second))
+}
+
+/// True when `player` has no producer press held, running or queued.
+pub fn menu_requests_idle(player: usize) -> bool {
+    MENU_PACERS
+        .lock()
+        .ok()
+        .and_then(|p| p.get(player).map(|p| p.is_idle()))
+        .unwrap_or(true)
+}
+
+/// Drop every queued producer press (scene change, mod disable). A press
+/// already down finishes its minimum hold and releases.
+pub fn clear_menu_requests() {
+    if let Ok(mut pacers) = MENU_PACERS.lock() {
+        for p in pacers.iter_mut() {
+            p.clear();
+        }
+    }
+}
+
+/// Advance the pacers one dispatcher frame; `held` is the SMX provider's
+/// state (other producers' holds block an opposite press). Panic-free,
+/// never blocks.
+/// Returns each player's held `MenuButton::bit` mask.
+fn producer_menu_frame(held: &[[bool; 5]; 2]) -> [u8; 2] {
+    if !MENU_PRODUCER_WANTED.load(Ordering::Acquire) {
+        return [0, 0];
+    }
+    let Ok(mut pacers) = MENU_PACERS.try_lock() else {
+        return [
+            PRODUCER_HELD[0].load(Ordering::Acquire),
+            PRODUCER_HELD[1].load(Ordering::Acquire),
+        ];
+    };
+    let now = pulse_now_ms();
+    let mut out = [0u8; 2];
+    for (player, pacer) in pacers.iter_mut().enumerate() {
+        let external = held.get(player).map_or(0u8, |h| {
+            h.iter()
+                .enumerate()
+                .fold(0u8, |m, (i, &on)| if on { m | (1 << i) } else { m })
+        });
+        let mask = pacer.frame_mask(now, external);
+        if let Some(slot) = PRODUCER_HELD.get(player) {
+            slot.store(mask, Ordering::Release);
+        }
+        if let Some(o) = out.get_mut(player) {
+            *o = mask;
+        }
+    }
+    out
 }
 
 /// Cancel all in-flight pinpad pulses (mod disable hygiene; pulses also
@@ -817,22 +968,213 @@ pub fn clear_card_scans() {
     }
 }
 
-/// Post-dispatcher injection body: synthesize menu EDGE bytes for rising
-/// edges and drive any pending card episode. `this` is the live MdxHWIO
-/// object (bounds-checked by the installer's vtable validation; the
-/// dispatcher is only ever invoked on the singleton).
+// ── Operator pulses: coin / service / TEST (sweep G-P0-1) ───────────
+//
+// The ark reads its coin, service and TEST inputs through the MdxHWIO
+// vtable (arkmdx decomp + Ghidra on 20260915): TEST edge = the
+// `arkMDXGetTestButton` trigger slot (+0x160, byte +0x608 — `MainMode`
+// switches game mode 3 to the test menu on it), service edge =
+// `arkGetIOServiceTrigger`'s slot (+0x170, +0x609 — `ArkGameMode` counts a
+// service credit on it), coin edge = `arkGetIOCoinTrigger`'s slot (+0x178,
+// +0x60A — gamemdx plays SYS_COIN on it). Coin CREDITS come from a fourth
+// slot, the coin counter's per-update delta (+0xD0: `[+0x90C] − [+0x908]`;
+// `ArkGameMode` adds it to the coin total). stepUpdate rewrites the edge
+// bytes every frame and copies the counter's current value into the
+// previous one before adding the board's delta, so one post-original write
+// = exactly one press / one coin. Slots come from the export wrappers,
+// fields from the live getters' bodies (`ark_operator_logic`, mirrored in
+// `scripts/sig_harness/ark_check.py`); they ride the IO-dispatcher detour,
+// so they exist only where it is installed (not on the 20250805 ark).
+
+/// An ark operator input [`request_operator_pulse`] can press once.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OperatorInput {
+    /// One coin: the coin edge byte plus one count on the coin counter.
+    Coin,
+    /// One SERVICE press (a service credit in the game mode).
+    Service,
+    /// One TEST press (opens the test menu from the game mode).
+    Test,
+}
+
+impl OperatorInput {
+    fn index(self) -> usize {
+        match self {
+            OperatorInput::Coin => 0,
+            OperatorInput::Service => 1,
+            OperatorInput::Test => 2,
+        }
+    }
+}
+
+/// Edge-byte offsets `[coin, service, test]` and the coin counter's current
+/// field (0 = unresolved).
+static OPERATOR_EDGE: [AtomicUsize; 3] = [
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+    AtomicUsize::new(0),
+];
+static COIN_COUNTER: AtomicUsize = AtomicUsize::new(0);
+static OPERATOR_PENDING: [AtomicBool; 3] = [
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+    AtomicBool::new(false),
+];
+static OPERATOR_UNAVAILABLE_WARNED: AtomicBool = AtomicBool::new(false);
+
+/// The ark-frame hook (`set_ark_frame_hook`; 0 = none).
+static ARK_FRAME_HOOK: AtomicUsize = AtomicUsize::new(0);
+
+/// Run `hook` once per ark IO frame, on the ark's update thread, before
+/// the IO dispatcher's update (inside its detour; panic-contained) — where
+/// the ark's own update reads and writes its state (the TEST menu's
+/// property tree: `services::ark_test_menu`). `None` removes it. Only fires
+/// while the dispatcher seam is installed (`menu_injection_state`).
+pub fn set_ark_frame_hook(hook: Option<fn()>) {
+    ARK_FRAME_HOOK.store(hook.map_or(0, |f| f as usize), Ordering::Release);
+}
+
+/// Declare that a mod will call [`request_operator_pulse`], so the lazy
+/// IO-dispatcher install runs (and derives the operator fields) even when
+/// the SMX mod is disabled. One-way; the detour is pass-through while idle.
+pub fn request_operator_injection() {
+    AUX_INJECTION_WANTED.store(true, Ordering::Release);
+}
+
+/// `Some(true)` when `input` can be pulsed, `Some(false)` when the install
+/// ran and its seam is unavailable (no IO-dispatcher detour, or a getter
+/// shape missed), `None` before the lazy install ran.
+pub fn operator_injection_state(input: OperatorInput) -> Option<bool> {
+    if !PANEL_IMPL_INSTALL_ATTEMPTED.load(Ordering::Acquire) {
+        return None;
+    }
+    let edge = OPERATOR_EDGE
+        .get(input.index())
+        .is_some_and(|e| e.load(Ordering::Acquire) != 0);
+    let counter = input != OperatorInput::Coin || COIN_COUNTER.load(Ordering::Acquire) != 0;
+    Some(IO_DISPATCH_INSTALLED.load(Ordering::Acquire) && edge && counter)
+}
+
+/// Press `input` once on the next ark IO frame (any thread). False — and
+/// nothing is queued — when the seam is not available (one WARN).
+pub fn request_operator_pulse(input: OperatorInput) -> bool {
+    if operator_injection_state(input) != Some(true) {
+        if !OPERATOR_UNAVAILABLE_WARNED.swap(true, Ordering::AcqRel) {
+            log_warn!(
+                "InputManager: operator {:?} pulse unavailable on this ark (no IO-dispatcher seam) -- ignored",
+                input
+            );
+        }
+        return false;
+    }
+    if let Some(p) = OPERATOR_PENDING.get(input.index()) {
+        p.store(true, Ordering::Release);
+    }
+    log_info!("InputManager: operator {:?} pulse requested", input);
+    true
+}
+
+/// Post-dispatcher operator writes: each pending input's edge byte, and
+/// for a coin one count on the counter.
 ///
 /// # Safety
-/// Called from the dispatcher detour with the original already run.
-unsafe fn overlay_inject_post_dispatch(this: *mut u8, held: &[[bool; 5]; 2]) {
+/// `this` is the live MdxHWIO object; called from the dispatcher detour
+/// with the original already run.
+unsafe fn operator_inject_post_dispatch(this: *mut u8) {
     if this.is_null() {
         return;
     }
+    for (i, pending) in OPERATOR_PENDING.iter().enumerate() {
+        if !pending.swap(false, Ordering::AcqRel) {
+            continue;
+        }
+        let edge = OPERATOR_EDGE
+            .get(i)
+            .map_or(0, |e| e.load(Ordering::Acquire));
+        if edge == 0 {
+            continue;
+        }
+        if i == OperatorInput::Coin.index() {
+            let counter = COIN_COUNTER.load(Ordering::Acquire);
+            if counter == 0 {
+                continue;
+            }
+            let field = this.add(counter) as *mut u32;
+            field.write_volatile(field.read_volatile().wrapping_add(1));
+        }
+        *this.add(edge) = 1;
+    }
+}
 
-    // Menu EDGE bytes: the raw-digest edge derivation never sees the
-    // override word, so injected presses edge here — one pulse per
-    // press via the prev-held latch (stepUpdate rewrote the byte from
-    // the raw digest just now; our OR lasts exactly this frame).
+/// Derive the operator fields from the export wrappers and the live
+/// MdxHWIO vtable (see the section comment). Logs one line either way.
+///
+/// # Safety
+/// `vtable` is the live MdxHWIO vtable, inside `ark` (checked by the caller).
+unsafe fn derive_operator_fields(
+    ark: &crate::core::module_resolver::GameModule,
+    vtable: usize,
+) -> Option<ark_operator_logic::OperatorFields> {
+    use crate::core::memory::is_readable;
+    let ark_lo = ark.base as usize;
+    let ark_hi = ark_lo + ark.size;
+    let in_ark = |p: usize, len: usize| p >= ark_lo && p + len <= ark_hi;
+    let export = |name: &str| -> Option<Vec<usize>> {
+        let cname = CString::new(name).ok()?;
+        let addr = GetProcAddress(ark.handle, PCSTR(cname.as_ptr() as *const u8))? as usize;
+        if !in_ark(addr, 0x80) || !is_readable(addr as *const u8, 0x80) {
+            return None;
+        }
+        let body = std::slice::from_raw_parts(addr as *const u8, 0x80);
+        Some(ark_operator_logic::vtable_dispatch_disps(body))
+    };
+    let slot_fn = |slot: usize, len: usize| -> Option<&'static [u8]> {
+        if !ark_operator_logic::plausible_slot(slot)
+            || !is_readable((vtable + slot) as *const u8, 8)
+        {
+            return None;
+        }
+        let f = std::ptr::read_volatile((vtable + slot) as *const usize);
+        if !in_ark(f, len) || !is_readable(f as *const u8, len) {
+            return None;
+        }
+        Some(std::slice::from_raw_parts(f as *const u8, len))
+    };
+    let edge_of = |slot: usize| slot_fn(slot, 8).and_then(ark_operator_logic::byte_getter_offset);
+
+    // arkMDXGetTestButton: hold slot, then edge slot.
+    let test_slot = *export("arkMDXGetTestButton")?.get(1)?;
+    let service_slot = *export("arkGetIOServiceTrigger")?.first()?;
+    let coin_slot = *export("arkGetIOCoinTrigger")?.first()?;
+    // The counter-delta getter: exactly one slot of that shape.
+    let counters: Vec<usize> = (1..0x90usize)
+        .filter_map(|i| slot_fn(i * 8, 17).and_then(ark_operator_logic::counter_delta_offset))
+        .collect();
+    let coin_counter = match counters.as_slice() {
+        [one] => *one,
+        _ => return None,
+    };
+    let fields = ark_operator_logic::OperatorFields {
+        coin_edge: edge_of(coin_slot)?,
+        service_edge: edge_of(service_slot)?,
+        test_edge: edge_of(test_slot)?,
+        coin_counter,
+    };
+    fields.consistent().then_some(fields)
+}
+
+/// Post-dispatcher menu EDGE bytes: the raw-digest edge derivation never
+/// sees the override word, so injected presses (any producer) edge here —
+/// one pulse per press via the prev-held latch (stepUpdate rewrote the byte
+/// from the raw digest just now; our OR lasts exactly this frame).
+///
+/// # Safety
+/// `this` is the live MdxHWIO object; called from the dispatcher detour
+/// with the original already run.
+unsafe fn synthesize_menu_edges(this: *mut u8, held: &[[bool; 5]; 2]) {
+    if this.is_null() {
+        return;
+    }
     for player in 0..2usize {
         for btn in 0..5usize {
             let now = held[player][btn];
@@ -841,6 +1183,20 @@ unsafe fn overlay_inject_post_dispatch(this: *mut u8, held: &[[bool; 5]; 2]) {
                 *this.add(MENU_EDGE_OFFSETS[btn][player]) |= 1;
             }
         }
+    }
+}
+
+/// Post-dispatcher card injection body: drive any pending card episode
+/// (requested by the SMX overlay or the touch pad's INSERT CARD).
+/// `this` is the live MdxHWIO object (bounds-checked by the installer's
+/// vtable validation; the dispatcher is only ever invoked on the
+/// singleton).
+///
+/// # Safety
+/// Called from the dispatcher detour with the original already run.
+unsafe fn overlay_inject_post_dispatch(this: *mut u8) {
+    if this.is_null() {
+        return;
     }
 
     // Card episodes.
@@ -891,22 +1247,60 @@ unsafe fn overlay_inject_post_dispatch(this: *mut u8, held: &[[bool; 5]; 2]) {
 
 unsafe extern "C" fn io_dispatch_detour(this: *mut std::ffi::c_void) -> u64 {
     std::panic::catch_unwind(|| {
+        // The ark-frame hook first (its own containment: a panic there
+        // must not skip the original).
+        let hook = ARK_FRAME_HOOK.load(Ordering::Acquire);
+        if hook != 0 {
+            // SAFETY: stored from a valid `fn()` by `set_ark_frame_hook`.
+            let f: fn() = std::mem::transmute::<usize, fn()>(hook);
+            let _ = std::panic::catch_unwind(f);
+        }
         // Pre-original: publish the menu override words so this frame's
         // stepUpdate (level bytes, panel counters) and the test menu's
-        // direct digest reads see the injected state. Idle = all zero.
-        let (masks, held) = if SMX_INJECTION_ACTIVE.load(Ordering::Acquire) {
+        // direct digest reads see the injected state — the SMX provider's
+        // buttons OR'd with the producer pacers' (touch controls). Idle =
+        // all zero.
+        let smx_active = SMX_INJECTION_ACTIVE.load(Ordering::Acquire);
+        let (mut masks, mut held) = if smx_active {
             menu_held_snapshot()
         } else {
             ([0u32; 2], [[false; 5]; 2])
         };
+        let produced = producer_menu_frame(&held);
+        for (player, &mask) in produced.iter().enumerate() {
+            for button in MenuButton::ALL {
+                if mask & button.bit() == 0 {
+                    continue;
+                }
+                let btn = button.index();
+                if let (Some(h), Some(m), Some(bit)) = (
+                    held.get_mut(player).and_then(|h| h.get_mut(btn)),
+                    masks.get_mut(player),
+                    MENU_DIGEST_MASK.get(btn),
+                ) {
+                    *h = true;
+                    *m |= bit;
+                }
+                if !PRODUCER_PRESS_SEEN.swap(true, Ordering::Relaxed) {
+                    log_info!(
+                        "InputManager: first producer menu press (player={}, {:?})",
+                        player,
+                        button
+                    );
+                }
+            }
+        }
         write_menu_override(masks);
         let ret = match &*std::ptr::addr_of!(IO_DISPATCH_DETOUR) {
             Some(hook) => hook.call(this),
             None => 0,
         };
-        if SMX_INJECTION_ACTIVE.load(Ordering::Acquire) {
-            overlay_inject_post_dispatch(this as *mut u8, &held);
-        }
+        synthesize_menu_edges(this as *mut u8, &held);
+        operator_inject_post_dispatch(this as *mut u8);
+        // Card episodes come from the SMX overlay AND the touch pad's
+        // INSERT CARD, so they drain whatever the SMX gate says (a no-op
+        // while no episode is pending).
+        overlay_inject_post_dispatch(this as *mut u8);
         ret
     })
     .unwrap_or(0)
@@ -1097,7 +1491,7 @@ unsafe fn install_panel_impl_hooks(singleton_obj: usize, slots: ArkVtableSlots) 
         // unknown layout. Panels + pinpad pulses above go through the
         // derived slots and stay available.
         log_warn!(
-            "InputManager: ark vtable layout differs from the verified one -- menu/card injection unavailable (panels + pinpad still injected)"
+            "InputManager: ark vtable layout differs from the verified one -- menu/card and operator (coin / service / TEST) injection unavailable (panels + pinpad still injected)"
         );
     } else if in_ark(io_dispatch) {
         if let Err(e) = crate::core::hooks::install_enabled(
@@ -1110,10 +1504,29 @@ unsafe fn install_panel_impl_hooks(singleton_obj: usize, slots: ArkVtableSlots) 
                 e
             );
         } else {
+            IO_DISPATCH_INSTALLED.store(true, Ordering::Release);
             log_info!(
                 "InputManager: IO-dispatcher injection detour installed ({:#x})",
                 io_dispatch
             );
+            match derive_operator_fields(&ark, vtable) {
+                Some(f) => {
+                    OPERATOR_EDGE[0].store(f.coin_edge, Ordering::Release);
+                    OPERATOR_EDGE[1].store(f.service_edge, Ordering::Release);
+                    OPERATOR_EDGE[2].store(f.test_edge, Ordering::Release);
+                    COIN_COUNTER.store(f.coin_counter, Ordering::Release);
+                    log_info!(
+                        "InputManager: operator fields derived (coin edge +{:#x}, service +{:#x}, TEST +{:#x}, coin counter +{:#x})",
+                        f.coin_edge,
+                        f.service_edge,
+                        f.test_edge,
+                        f.coin_counter
+                    );
+                }
+                None => log_warn!(
+                    "InputManager: operator getter shapes not recognised -- coin / service / TEST pulses unavailable"
+                ),
+            }
         }
     } else {
         log_warn!(

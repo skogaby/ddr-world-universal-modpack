@@ -15,7 +15,8 @@
 //!   redirects (e.g., skip intros).
 //!
 //! - **input_manager** — Polls arcade button state from arkmdxbio2.dll and fires
-//!   press/release event callbacks for P1, P2, and operator buttons.
+//!   press/release event callbacks for P1, P2, and operator buttons. Its
+//!   producer menu presses are paced by `menu_pacing` (pure).
 //!
 //! - **bm2d_api** — Typed wrappers around libafp named exports for MovieClip
 //!   manipulation (find children, set masks, drive scroll, control visibility).
@@ -159,9 +160,33 @@
 //!   detour (`selectmusic_card_refresh`): post-original `CardBound { card,
 //!   holder, mcode }` events for s_marvelous' S-MFC lamp badge and the
 //!   StepMania prefetch scheduler.
+//!
+//! - **touch_input** — Touch, pen and mouse input on the 1280×720 canvas.
+//!   Owns the only game-window WndProc subclass (window discovery, the
+//!   close / force-exit path, the WM_POINTER / WM_TOUCH / mouse source
+//!   policy) and drains it once per frame: client → canvas mapping per
+//!   present mode, contact tracking with IR lift grace, the gesture
+//!   recognizer (tap / long press / drag / fling / swipe / double-tap /
+//!   wheel / secondary click), and dispatch to priority-ordered consumers
+//!   with claim-on-Down (SMX overlay 0, touch-controls 100). Installs while
+//!   a consumer is registered; `log_input` traces deliveries.
+//!
+//! - **ui_tree** — Reads the game's `sequence::Component` rectangle trees
+//!   (song select, mode select, results): bounded, probed, identity-checked
+//!   walks, hit tests, the song-select View and live-sequence discovery,
+//!   named Flash clip bounds. Read-only; the touch layer's spatial source.
+//!
+//! - **ark_test_menu** — The ONE owner of the detour on gamemdx's ark draw
+//!   callback `drawFont` (per-frame capture of the TEST menu's texts), plus
+//!   the TEST menu's property-tree state (current node, items, cursor) read
+//!   and its cursor written on the ark thread (an `input_manager` ark-frame
+//!   hook). Touch controls' tappable operator rows.
 
 pub mod afp_patcher;
 pub mod analyze_hook;
+pub mod ark_operator_logic;
+pub mod ark_test_menu;
+pub mod ark_test_menu_logic;
 pub mod asset_loader;
 pub mod audio_clock;
 pub mod audio_sync_diag;
@@ -185,6 +210,7 @@ pub mod hud_layout_hooks;
 pub mod ident_override;
 pub mod input_manager;
 pub mod judge_hook;
+pub mod menu_pacing;
 pub mod mfplat_vih_fix;
 pub mod movie_policy;
 pub mod movie_sync;
@@ -210,6 +236,8 @@ pub mod stage_records;
 pub mod stepmania;
 pub mod texture_resolver;
 pub mod toast;
+pub mod touch_input;
+pub mod ui_tree;
 pub mod versus_mirror;
 pub mod wheel_cards;
 pub mod widget_renderer;

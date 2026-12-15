@@ -517,6 +517,56 @@ pub fn find_wrapper_by_children(children: &[&str]) -> Option<*mut u8> {
     None
 }
 
+/// The layer id held by BM2D pool slot `entry` (a `BM2D::CLayer*` the game
+/// keeps), only when `entry` is exactly a slot of the pool; `None` for any
+/// other pointer or an inactive slot. Game thread.
+pub fn pool_entry_layer_id(entry: usize) -> Option<u32> {
+    let api = API.lock().ok()?;
+    let api = api.as_ref()?;
+    let base = api.pool_base as usize;
+    let off = entry.checked_sub(base)?;
+    if api.pool_stride == 0 || off % api.pool_stride != 0 || off / api.pool_stride >= api.pool_max {
+        return None;
+    }
+    // SAFETY: a slot of the static pool (reads are always in bounds).
+    let id = unsafe { ((entry + 0x08) as *const u32).read_unaligned() };
+    (id != 0).then_some(id)
+}
+
+/// The layer id of the first active pool slot whose layer resolves every
+/// listed child clip path (see [`find_wrapper_by_children`]), without
+/// panicking on a poisoned lock. Game thread (libafp calls).
+pub fn find_layer_by_children(children: &[&str]) -> Option<u32> {
+    let api = API.lock().ok()?;
+    let api = api.as_ref()?;
+    for i in 0..api.pool_max {
+        let entry = unsafe { api.pool_base.add(i * api.pool_stride) };
+        if unsafe { wrapper_children_resolve(api, entry, children) } {
+            return Some(unsafe { (entry.add(0x08) as *const u32).read_unaligned() });
+        }
+    }
+    None
+}
+
+/// Whether layer `layer_id` (still) resolves every listed child clip path
+/// — the cheap re-validation of a cached [`find_layer_by_children`] result
+/// (libafp rejects a destroyed layer's id).
+pub fn layer_has_children(layer_id: u32, children: &[&str]) -> bool {
+    let Ok(api) = API.lock() else {
+        return false;
+    };
+    let Some(api) = api.as_ref() else {
+        return false;
+    };
+    if layer_id == 0 {
+        return false;
+    }
+    children.iter().all(|child| {
+        CString::new(*child)
+            .is_ok_and(|c| unsafe { (api.layer_mc_refer)(layer_id, c.as_ptr()) } >= 0)
+    })
+}
+
 /// Re-validate a wrapper pointer previously returned by
 /// [`find_wrapper_by_children`]: still an active slot whose layer resolves
 /// every listed child. libafp validates the layer id, so a stale/recycled
@@ -607,6 +657,20 @@ pub fn mc_load_bitmap(mc_id: u32, name: &str) -> bool {
         name,
         ret
     );
+    ret == 0
+}
+
+/// [`mc_load_bitmap`] without its debug trace (callers whose bitmap names
+/// are private, e.g. the e-amusement entry keyboard, R41).
+pub fn mc_load_bitmap_quiet(mc_id: u32, name: &std::ffi::CStr) -> bool {
+    let Ok(api) = API.lock() else {
+        return false;
+    };
+    let Some(api) = api.as_ref() else {
+        return false;
+    };
+    // SAFETY: libafp validates the id; `name` is NUL-terminated.
+    let ret = unsafe { (api.mc_load_bitmap)(mc_id as i32, name.as_ptr()) };
     ret == 0
 }
 

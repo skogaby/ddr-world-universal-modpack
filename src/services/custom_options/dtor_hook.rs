@@ -103,6 +103,7 @@ fn dtor_detour_body(this: *mut u8) {
                 std::ptr::read_unaligned(this.add(OPTIONFORM_PLAYER_SIDE_OFFSET) as *const i32);
             if (0..=1).contains(&side_raw) {
                 rows::clear_side(side_raw as u8);
+                super::filter_hook::forget_tab_strip(side_raw as u8);
                 // Notify menu-close subscribers (e.g. the WebUI preview overlay)
                 // before the form is freed, so they can hide/release overlays
                 // tied to this side's modal.
@@ -114,6 +115,8 @@ fn dtor_detour_body(this: *mut u8) {
                 );
                 rows::clear_side(0);
                 rows::clear_side(1);
+                super::filter_hook::forget_tab_strip(0);
+                super::filter_hook::forget_tab_strip(1);
                 super::fire_menu_close(0);
                 super::fire_menu_close(1);
             }

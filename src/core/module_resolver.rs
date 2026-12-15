@@ -66,6 +66,11 @@ pub fn resolve_libavs_ea3_module() -> Option<GameModule> {
         .find_map(|name| resolve_module(name))
 }
 
+/// The loaded AFP runtime (`libafp-win64.dll`), if any.
+pub fn resolve_libafp_module() -> Option<GameModule> {
+    resolve_module("libafp-win64.dll")
+}
+
 fn resolve_module(name: &str) -> Option<GameModule> {
     let cname = CString::new(name).ok()?;
     unsafe {

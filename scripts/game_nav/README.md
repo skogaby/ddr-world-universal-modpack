@@ -5,20 +5,36 @@ Shell scripts that drive a locally running DanceDanceRevolution World cabinet
 hook DLL. They launch the game, log a player in, pay a session with GALAXY
 PLAY (PASELI), reach song select / options / gameplay, and soft-restart or
 shut the game down — screenshotting along the way for verification.
+`click.sh` / `drag.sh` / `scroll.sh` / `hold.sh` / `rclick.sh` / `tap2.sh` feed synthetic
+touch and mouse input to the hook through a command file (no real mouse
+events, no focus change).
 
 All scripts: bash, `set -e`, source `lib.sh`, accept
 `[--host HOST] [--port PORT] [--password PASS]` before positional args, and
-carry a comment header documenting precondition → postcondition.
+carry a comment header documenting precondition → postcondition. Defaults:
+`localhost`, port `1337`, no password.
+
+The SpiceAPI password is whatever the running game was started with.
+`launch.sh` passes `-apipass` only when given `--password`, so a game it
+started without one needs no flag on any script (a wrong `--password` then
+fails with "connection closed"). A game started some other way with
+`-apipass PASS` (e.g. your own `gamestart.bat`) needs `--password PASS` on
+every script.
 
 ```bash
-# Typical session
+# Typical session (game launched by launch.sh, no API password)
+./scripts/game_nav/launch.sh
+./scripts/game_nav/to_song_select.sh  E0040159F4D19F72 1337
+./scripts/game_nav/open_options.sh
+./scripts/game_nav/open_options.sh                     # toggle closed
+./scripts/game_nav/start_song.sh
+./scripts/game_nav/restart_inplace.sh                  # fast reset to title
+./scripts/game_nav/click.sh           640 360          # synthetic tap at canvas (640,360)
+./scripts/game_nav/shutdown.sh
+
+# With an API password (also passed to the game by launch.sh)
 ./scripts/game_nav/launch.sh          --host 127.0.0.1 --port 1337 --password lolhax
-./scripts/game_nav/to_song_select.sh  --host 127.0.0.1 --port 1337 --password lolhax E0040159F4D19F72 1337
-./scripts/game_nav/open_options.sh    --host 127.0.0.1 --port 1337 --password lolhax
-./scripts/game_nav/open_options.sh    --host 127.0.0.1 --port 1337 --password lolhax   # toggle closed
-./scripts/game_nav/start_song.sh      --host 127.0.0.1 --port 1337 --password lolhax
-./scripts/game_nav/restart_inplace.sh --host 127.0.0.1 --port 1337 --password lolhax   # fast reset to title
-./scripts/game_nav/shutdown.sh        --host 127.0.0.1 --port 1337 --password lolhax
+./scripts/game_nav/screenshot.sh      --password lolhax
 ```
 
 ## Standard test credentials
@@ -73,7 +89,8 @@ CREDITS") is obsolete and has been removed.
 ### `lib.sh`
 Shared helpers — source it, don't run it. `parse_common_flags`, `cli`,
 `press <button> [hold]`, `screenshot <path>`, `avg_color`, `strip_color`,
-`is_title_screen`, `game_running`, `wait_for_api`, `wait_for_title`. Also
+`is_title_screen`, `game_running`, `wait_for_api`, `wait_for_title`,
+`touch_cmd`, `canvas_args` (see `click.sh`). Also
 holds `DDR_DIR` (game install) and `WINE_BIN` (CrossOver wine).
 
 ### `launch.sh`
@@ -126,6 +143,40 @@ holds `DDR_DIR` (game install) and `WINE_BIN` (CrossOver wine).
 ### `shutdown.sh`
 - **Pre:** none (no-op if not running). **Post:** spice64/wine stopped,
   SpiceAPI dead. Tries `control exit` first, falls back to `pkill -f spice64`.
+
+### `click.sh`, `hold.sh`, `drag.sh`, `scroll.sh`, `rclick.sh`, `tap2.sh` (synthetic touch / mouse input)
+- **Pre:** game running with the hook's debug synthetic contact source on:
+  `"debug_input_file": true` in the `touch_controls` section of
+  `mod-config.json` (operator-only key, never written by the DLL), or
+  `DDR_TOUCH_DEBUG_INPUT=1` in the game's environment. **Post:** one command
+  queued in `<install>/touch_debug_input.txt`; the hook reads it within
+  ~100 ms.
+- **No real mouse events and no window focus change** — the Mac stays usable
+  while tests run (maintainer constraint 2026-12-14). Verify outcomes with
+  `screenshot.sh` and the hook log.
+- All coordinates are on the game's 1280×720 logical canvas:
+
+  | Script | Command written |
+  |---|---|
+  | `click.sh X Y [--hold MS] [--touch]` | `tap X Y` (`hold X Y MS` with `--hold`) |
+  | `hold.sh X Y [MS] [--touch]` | `hold X Y MS` (default 700 — a long press) |
+  | `drag.sh X1 Y1 X2 Y2 [MS] [--touch]` | `drag …` (default 300 ms; short = a flick; X2 / Y2 may be off the canvas) |
+  | `scroll.sh X Y NOTCHES [--delta D] [--horizontal]` | `wheel X Y NOTCHES [D]` (positive = up; `D` < 120 = sub-notch deltas); `--horizontal` → `hwheel` (positive = right) |
+  | `rclick.sh X Y` | `rclick X Y` |
+  | `tap2.sh X1 Y1 X2 Y2 [--hold MS] [--stagger MS]` | `touch2 X1 Y1 X2 Y2 [MS [STAGGER]]` — two concurrent Touch contacts (a two-finger tap = back where requested; defaults hold 100, stagger 30) |
+
+  `--touch` makes the source Touch (touch lift grace and slop) instead of
+  Mouse. The full command set (also `down` / `move` / `up` / `wait`, and
+  `touch:N down|move|up X Y` for labelled concurrent contacts) is
+  documented in `src/services/touch_input/debug_script.rs`; `lib.sh`'s
+  `touch_cmd "<command>"` writes any of them. Mouse commands also move the
+  hook's software cursor (`move X Y` with no button down = a hover); a
+  `touch …` command hides it, like real input.
+- Events go through the hook's normal pipeline from the client-pixel stage
+  on (canvas mapping, lift grace, gestures, consumers); only the window-message
+  policy (foreground / activation rule) is skipped. Commands run in order,
+  100 ms apart. The file is created atomically (temp file + hard link); while
+  an unread one exists the script waits up to 3 s, then fails.
 
 ## Button inventory (`spice2x-cli buttons read`)
 

@@ -203,6 +203,8 @@ fn compute_new_value(kind: &RowKind, to_on: bool) -> Option<i32> {
             Some(values[new_index])
         }
         RowKind::Header => None,
+        // RIGHT fires an action; LEFT never does.
+        RowKind::Action { .. } => kind.action_press(to_on),
     }
 }
 
@@ -210,7 +212,7 @@ fn compute_new_value(kind: &RowKind, to_on: bool) -> Option<i32> {
 /// configured side (LEFT = P1, RIGHT = P2) among EDITABLE sides only —
 /// Locked/AllGated selectors consume the press as a no-op. Returns whether
 /// the press was consumed by the selector.
-fn try_switch_player_side(to_right: bool) -> bool {
+pub(super) fn try_switch_player_side(to_right: bool) -> bool {
     let mut switched = false;
     {
         let Ok(mut state) = MOD_MENU_STATE.lock() else {
@@ -251,18 +253,33 @@ fn try_switch_player_side(to_right: bool) -> bool {
 
 /// Activate the selected row in response to a left/right press. For a
 /// `Boolean` row, `to_on` decides the target state (left = off, right = on);
-/// scalars adjust by fine/coarse step; enums cycle. Registry mod-toggle rows
+/// scalars adjust by fine/coarse step; enums step, clamped at the ends (a
+/// touch tap cycles instead: [`activate_selected_touch`]). Registry mod-toggle rows
 /// route through the registry toggle + config-save path; contributed rows
 /// fire their `on_change` and mirror the value into the registration store;
 /// mirrored rows marshal to the render thread and apply through the
 /// custom_options framework (gate re-checked inside the closure); THEME rows
 /// drive the chrome_loader appearance state + `overlay_menu` persistence.
-fn activate_selected(to_on: bool) {
+pub(super) fn activate_selected(to_on: bool) {
     // Pinned selector focus consumes LEFT/RIGHT as a side switch.
     if try_switch_player_side(to_on) {
         return;
     }
+    apply_to_selected(|kind| compute_new_value(kind, to_on));
+}
 
+/// A touch / mouse tap on the selected row's value area (`up` = its right
+/// half): the same edit paths as [`activate_selected`], with the tap's
+/// cycling rule (`RowKind::touch_edit`: booleans toggle, enums wrap,
+/// scalars step and clamp; START held = coarse).
+pub(super) fn activate_selected_touch(up: bool) {
+    let coarse = coarse_held();
+    apply_to_selected(|kind| kind.touch_edit(up, coarse));
+}
+
+/// Apply `new_value(kind)` to the selected row through its source's edit
+/// path (`None` = no change).
+fn apply_to_selected(new_value: impl Fn(&RowKind) -> Option<i32>) {
     let Some(row) = selected_row() else {
         return;
     };
@@ -270,13 +287,14 @@ fn activate_selected(to_on: bool) {
     match row.source {
         RowSource::RegistryToggle => {
             if let RowKind::Boolean { value } = row.kind {
-                if value != to_on {
+                let to_on = new_value(&row.kind).map(|v| v != 0);
+                if let Some(to_on) = to_on.filter(|on| *on != value) {
                     rows::toggle_registry_mod(&row.key, to_on);
                 }
             }
         }
         RowSource::Contributed => {
-            let Some(new_value) = compute_new_value(&row.kind, to_on) else {
+            let Some(new_value) = new_value(&row.kind) else {
                 return;
             };
             // Drive the owning mod (authoritative), then mirror into the store.
@@ -286,7 +304,7 @@ fn activate_selected(to_on: bool) {
             rows::set_row_value_and_refresh(&row.key, new_value);
         }
         RowSource::Mirrored => {
-            let Some(new_value) = compute_new_value(&row.kind, to_on) else {
+            let Some(new_value) = new_value(&row.kind) else {
                 return;
             };
             let side = match MOD_MENU_STATE.lock() {
@@ -320,7 +338,7 @@ fn activate_selected(to_on: bool) {
         // swaps only when the new texture resolves (chrome_loader publishes
         // on resolve — the old panel never disappears first).
         RowSource::Theme => {
-            let Some(new_value) = compute_new_value(&row.kind, to_on) else {
+            let Some(new_value) = new_value(&row.kind) else {
                 return;
             };
             match row.key.as_str() {

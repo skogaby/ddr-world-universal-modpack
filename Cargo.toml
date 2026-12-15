@@ -23,9 +23,10 @@ windows = { version = "0.58", features = [
     "Win32_Security",
     "Win32_Storage_FileSystem",
     "Win32_System_IO",
-    # smx touch overlay: game-window subclass + WM_TOUCH capture
+    # touch_input: game-window subclass + WM_TOUCH / pointer / mouse capture
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_Touch",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_Graphics_Gdi",
     "Win32_System_Console",
 ]}

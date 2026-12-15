@@ -966,6 +966,12 @@ pub struct ConfigFile {
     pub ddr_selection: Option<DdrSelectionConfig>,
     #[serde(default)]
     pub stepmania_packs: Option<StepmaniaPacksConfig>,
+    /// `touch_controls` — the `touch-controls` mod. Kept raw: the mod's
+    /// pure settings file (`mods::touch_controls::settings`) parses it and
+    /// carries operator-only keys it does not know through every rewrite.
+    /// DLL-WRITTEN (GLOBAL SETTINGS rows; the whole section on each edit).
+    #[serde(default)]
+    pub touch_controls: Option<serde_json::Value>,
 }
 
 /// Initialize the config store. Call once, early in init sequence.
@@ -1009,6 +1015,7 @@ pub fn init() {
                     background_dancers: None,
                     ddr_selection: None,
                     stepmania_packs: None,
+                    touch_controls: None,
                 }
             }
         },
@@ -1041,6 +1048,7 @@ pub fn init() {
                 background_dancers: None,
                 ddr_selection: None,
                 stepmania_packs: None,
+                touch_controls: None,
             }
         }
     };

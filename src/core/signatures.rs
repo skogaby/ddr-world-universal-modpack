@@ -4,6 +4,7 @@
 //! After AOB scanning, `resolve_derived()` computes additional addresses
 //! from the found signatures (RIP-relative operands, RTTI walks, string refs).
 
+use crate::core::entry_steps;
 use crate::core::module_resolver::GameModule;
 use crate::core::scanner::{
     decode_call_rel32, decode_rip_relative, find_function_entry, scan_first_call_rel32,
@@ -49,6 +50,374 @@ pub struct ResolveResult {
     pub total: usize,
     pub missing: Vec<String>,
 }
+
+/// The routine `MusicPanel::handleInput` plays the wheel's "move" sound with
+/// (see `SignatureStore::derive_music_panel_input`); absolute addresses.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MusicMoveSoundSites {
+    /// Global holding the `SelectMusicManager*`.
+    pub manager_global: usize,
+    /// `lock_current_item(manager, shared_ptr* out)`.
+    pub lock_current_item: usize,
+    /// `FolderProperty::lookup_string(item, string* out, const string& key,
+    /// const string& fallback) -> string*`.
+    pub lookup_string: usize,
+    /// The game-CRT `operator delete` the panel frees the result with.
+    pub free: usize,
+    /// `play_voice_by_name(kind, name, side, mode)`.
+    pub play_voice_by_name: usize,
+}
+
+/// `sequence::Component` field offsets (see `SignatureStore::derive_ui_tree`),
+/// byte offsets from the object. Identical on every supported build today,
+/// but derived from the code that reads them, never hardcoded.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ComponentLayout {
+    /// `Component*` parent.
+    pub parent: usize,
+    /// `std::vector<Component*>` children: begin (end = +8).
+    pub children: usize,
+    /// f64 x, y (+8) position relative to the parent.
+    pub pos: usize,
+    /// f64 width, height (+8).
+    pub size: usize,
+    /// u8 own enable flag (effective = AND up the parent chain).
+    pub enable: usize,
+    /// u8 "effectively enabled and in view" as of the last update.
+    pub visible: usize,
+}
+
+/// `sequence::GridPanel` scroll-follow fields (see
+/// `SignatureStore::derive_grid_follow`), byte offsets from the object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct GridFollowLayout {
+    /// u8: the offset follows the current item.
+    pub follow: usize,
+    /// f64 x, y (+8): where the current item rests (grid-local).
+    pub target: usize,
+    /// f64 easing rate per frame (0.75 from the constructor).
+    pub rate: usize,
+    /// i64 axis index: 0 = x, else y (the scroll axis).
+    pub axis: usize,
+    /// f64 x, y (+8): the scroll offset added to every child.
+    pub offset: usize,
+}
+
+/// The stage-result screen's per-build layout (see
+/// `SignatureStore::derive_result_screen`), byte offsets from the object.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ResultScreenLayout {
+    /// `ResultSequence`: the state stack (`StateLevels`: 8-byte
+    /// state/value slots, indexed by the u16 at `state_cur`).
+    pub state_stack: usize,
+    /// The stack's u16 current level, relative to `state_stack`.
+    pub state_cur: usize,
+    /// States of `onUpdate`'s switch (cases `0..state_count`).
+    pub state_count: u32,
+    /// The tab phase's state (the case that calls
+    /// `result_windows_pad_input`: 20, or 19 on 20250805 / 20260224).
+    pub tab_state: u32,
+    /// `ResultSequence`: `result::WindowActor* window_actors[2]`.
+    pub window_actors: usize,
+    /// `result::WindowActor`: i32 current tab index.
+    pub tab_index: usize,
+    /// `result::WindowActor`: the tab-kind vector (begin; end at +8, i32s).
+    pub tab_kinds: usize,
+    /// `result::WindowActor`: the header GridPanel (`shared_ptr` object).
+    pub tab_panel: usize,
+    /// `result::WindowActor`: the tabs (`vector<shared_ptr<TabComponent>>`).
+    pub tabs: usize,
+    /// `result_window_move_side(ResultSequence** seq, int side, int step)`:
+    /// the tab step with the game's own switch / error sound.
+    pub move_side: usize,
+}
+
+/// The language window's per-build layout (see
+/// `SignatureStore::derive_entry_select`), byte offsets from the
+/// `LanguageWindowActor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LanguageWindowLayout {
+    /// The actor's state stack (`StateLevels`).
+    pub state_stack: usize,
+    /// The stack's u16 current level, relative to `state_stack`.
+    pub state_cur: usize,
+    /// States of `onUpdate`'s switch.
+    pub state_count: u32,
+    /// The choosing state (the case that calls `lang_select_switch`).
+    pub choosing_state: u32,
+    /// The languages (`vector<int>` begin; end at +8).
+    pub items: usize,
+    /// i32 selection index (-1 = none).
+    pub index: usize,
+    /// `lang_select_switch(actor, dir)`.
+    pub switch_fn: usize,
+}
+
+/// Mode select's per-build layout (see `SignatureStore::
+/// derive_entry_select`), byte offsets from the `SelectStyleSequence`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ModeSelectLayout {
+    /// The sequence's state stack (`StateLevels`).
+    pub state_stack: usize,
+    /// The stack's u16 current level, relative to `state_stack`.
+    pub state_cur: usize,
+    /// States of `onUpdate`'s dispatch.
+    pub state_count: u32,
+    /// The input state (the case that polls `player_side_entry_decide`).
+    pub input_state: u32,
+    /// The side-entry object `player_side_entry_decide` reads.
+    pub side_entry: usize,
+    /// `bool started[2]`, relative to `side_entry`.
+    pub started: usize,
+}
+
+/// The payment window's per-build layout (see
+/// `SignatureStore::derive_payment_window`), byte offsets from the
+/// `PaymentWindowActor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaymentWindowLayout {
+    /// The window's state stack (`StateLevels`).
+    pub state_stack: usize,
+    /// The stack's u16 current level, relative to `state_stack`.
+    pub state_cur: usize,
+    /// States of `onUpdate`'s switch (0 = closed).
+    pub state_count: u32,
+    /// The list state (cursor steps, START buys / chooses / returns).
+    pub select_state: u32,
+    /// The PASELI receipt state (START closes).
+    pub receipt_state: u32,
+    /// i32 player (0 / 1).
+    pub player: usize,
+    /// The window's BM2D layer (pool entry pointer).
+    pub layer: usize,
+    /// The item types (`vector<int>` begin; end at +8).
+    pub types: usize,
+    /// i32 cursor (item index, -1 = return, -2 = nothing).
+    pub cursor: usize,
+    /// Slot 0's "selectable" byte; slot `i` at `+ i * slot_stride`.
+    pub slot_flag: usize,
+    pub slot_stride: usize,
+    /// `payment_window_move_cursor(window, 3 up | 4 down)`, when its
+    /// cross-check against `onUpdate` passed (else cursor walks).
+    pub move_fn: Option<usize>,
+}
+
+/// The e-amusement entry window's per-build layout (see
+/// `SignatureStore::derive_eam_entry`), byte offsets from the
+/// `EAmEntryWindowActor`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EamEntryLayout {
+    /// The scene-state stack (`StateLevels`): its state is the step id
+    /// (the ark entry-flow scene of the window's pad).
+    pub scene_state: usize,
+    /// The step-state stack: the running step's sub-state.
+    pub step_state: usize,
+    /// Both stacks' u16 current level, relative to the stack.
+    pub state_cur: usize,
+    /// i32 player (0 = P1, 1 = P2).
+    pub player: usize,
+    /// The body layer (`BM2D::CLayer*`, a slot of the layer pool).
+    pub body_layer: usize,
+    /// Bit `i` = step id `i` runs a step of its own on this build.
+    pub live: u128,
+    /// `update_entryflow_eapass_wait`'s login-options sub-state (20260224+).
+    pub login_options_state: Option<u32>,
+    /// The 20250805 login prompt (no login cards; START = play as guest).
+    pub login_legacy: bool,
+    /// `update_new_eapass_select_flow`'s i32 choice (0 none, 1 sign up,
+    /// 2 transfer).
+    pub signup_choice: Option<usize>,
+    /// The dancer-name step (`derive_eam_name`).
+    pub name: Option<EamNameLayout>,
+    /// The region step (`derive_eam_region`).
+    pub region: Option<EamRegionLayout>,
+}
+
+/// `update_entry_dancer_name`'s fields and sub-states (touch R72).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EamNameLayout {
+    /// i32 keyboard cursor (0..50).
+    pub cursor: usize,
+    /// The keyboard sub-state (START types the key under the cursor).
+    pub keyboard_state: u32,
+    /// The name confirm window's sub-state (START accepts).
+    pub confirm_state: u32,
+    /// The window's view object (pointer) and its i32 "active" flag.
+    pub view: usize,
+    pub view_active: usize,
+    /// The build's key and word tables are the ones the relabel replicates.
+    pub tables_ok: bool,
+}
+
+/// `eam_entry_window_actor_update_select_region`'s fields (touch R73).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EamRegionLayout {
+    /// i32 region index on the page, i32 cursor row, i32 page.
+    pub index: usize,
+    pub row: usize,
+    pub page: usize,
+    /// `std::vector<int>` of the region codes (begin; end at +8).
+    pub codes: usize,
+    /// The cursor sub-state.
+    pub cursor_state: u32,
+    /// `region_set_visible(RegionView*, index, code, loop)` (the game's
+    /// region highlight), when verified.
+    pub set_visible: Option<usize>,
+}
+
+/// The UI classes whose PRIMARY vtables `derive_ui_tree` resolves:
+/// `(store name, RTTI name)`. `services::ui_tree::classes` maps its
+/// `UiClass` values onto the store names.
+pub const UI_CLASS_VTABLES: &[(&str, &str)] = &[
+    ("ui_vt_component", ".?AVComponent@sequence@@"),
+    ("ui_vt_base_button", ".?AVBaseButton@sequence@@"),
+    ("ui_vt_button", ".?AVButton@sequence@@"),
+    ("ui_vt_grid_panel", ".?AVGridPanel@sequence@@"),
+    (
+        "ui_vt_input_event_dispatcher",
+        ".?AVInputEventDispatcher@sequence@@",
+    ),
+    ("ui_vt_view", ".?AVView@selectmusic@sequence@@"),
+    ("ui_vt_side_panel", ".?AVSidePanel@selectmusic@sequence@@"),
+    ("ui_vt_music_panel", ".?AVMusicPanel@selectmusic@sequence@@"),
+    ("ui_vt_music_card", ".?AVMusicCard@selectmusic@sequence@@"),
+    ("ui_vt_blank_card", ".?AVBlankCard@selectmusic@sequence@@"),
+    ("ui_vt_space_card", ".?AVSpaceCard@selectmusic@sequence@@"),
+    (
+        "ui_vt_empty_content_card",
+        ".?AVEmptyContentCard@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_folder_header_card",
+        ".?AVFolderHeaderCard@selectmusic@sequence@@",
+    ),
+    ("ui_vt_filter_card", ".?AVFilterCard@selectmusic@sequence@@"),
+    ("ui_vt_sort_card", ".?AVSortCard@selectmusic@sequence@@"),
+    (
+        "ui_vt_function_menu_card",
+        ".?AVFunctionMenuCard@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_function_card",
+        ".?AVFunctionCard@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_folder_panel",
+        ".?AVFolderPanel@selectmusic@sequence@@",
+    ),
+    ("ui_vt_folder_card", ".?AVFolderCard@selectmusic@sequence@@"),
+    (
+        "ui_vt_folder_frame",
+        ".?AVFolderFrame@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_difficulty_panel",
+        ".?AVDifficultyPanel@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_music_info_panel",
+        ".?AVMusicInfoPanel@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_virtual_button",
+        ".?AVVirtualButton@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_virtual_select_box",
+        ".?AVVirtualSelectBox@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_option_panel",
+        ".?AVOptionPanel@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_filter_panel",
+        ".?AVFilterPanel@selectmusic@sequence@@",
+    ),
+    ("ui_vt_sort_panel", ".?AVSortPanel@selectmusic@sequence@@"),
+    (
+        "ui_vt_stage_skip_panel",
+        ".?AVStageSkipPanel@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_tenkey_panel",
+        ".?AVTenkeyPanel@selectmusic@sequence@@",
+    ),
+    ("ui_vt_scroll_bar", ".?AVScrollBar@selectmusic@sequence@@"),
+    ("ui_vt_style_panel", ".?AVStylePanel@entry@sequence@@"),
+    ("ui_vt_tab_header", ".?AVTabHeader@result@sequence@@"),
+    ("ui_vt_tab_component", ".?AVTabComponent@result@sequence@@"),
+    ("ui_vt_graph_tab", ".?AVGraphTab@result@sequence@@"),
+    (
+        "ui_vt_result_window_actor",
+        ".?AVWindowActor@result@sequence@@",
+    ),
+    (
+        "ui_vt_select_music_sequence",
+        ".?AVSelectMusicSequence@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_select_style_sequence",
+        ".?AVSelectStyleSequence@entry@sequence@@",
+    ),
+    (
+        "ui_vt_result_sequence",
+        ".?AVResultSequence@result@sequence@@",
+    ),
+    (
+        "ui_vt_total_result_sequence",
+        ".?AVTotalResultSequence@result@sequence@@",
+    ),
+    ("ui_vt_option_form", ".?AVOptionForm@selectmusic@sequence@@"),
+    ("ui_vt_option_tab", ".?AVOptionTab@selectmusic@sequence@@"),
+    (
+        "ui_vt_filter_category_button",
+        ".?AVFilterCategoryButton@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_filter_button",
+        ".?AVFilterButton@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_break_time_sequence",
+        ".?AVBreakTimeSequence@dance@sequence@@",
+    ),
+    (
+        "ui_vt_pre_entry_sequence",
+        ".?AVPreEntrySequence@entry@sequence@@",
+    ),
+    (
+        "ui_vt_language_window_actor",
+        ".?AVLanguageWindowActor@entry@sequence@@",
+    ),
+    (
+        "ui_vt_payment_window_actor",
+        ".?AVPaymentWindowActor@entry@sequence@@",
+    ),
+    (
+        "ui_vt_eam_entry_root_sequence",
+        ".?AVEAmEntryRootSequence@entry@sequence@@",
+    ),
+    (
+        "ui_vt_eam_entry_window_actor",
+        ".?AVEAmEntryWindowActor@entry@sequence@@",
+    ),
+    (
+        "ui_vt_galaxy_brave_card",
+        ".?AVGalaxyBraveCard@selectmusic@sequence@@",
+    ),
+    (
+        "ui_vt_galaxy_brave_icon",
+        ".?AVGalaxyBraveIcon@selectmusic@sequence@@",
+    ),
+    // The Grade (dan) folder classes: 20260721+ only.
+    ("ui_vt_grade_panel", ".?AVGradePanel@selectmusic@sequence@@"),
+    ("ui_vt_grade_card", ".?AVGradeCard@selectmusic@sequence@@"),
+    (
+        "ui_vt_grade_prepare_panel",
+        ".?AVGradePreparePanel@selectmusic@sequence@@",
+    ),
+];
 
 /// Build-dependent `GamePlayActor` field offsets (see
 /// `SignatureStore::derive_gameplay_actor_layout`). All are byte offsets
@@ -3734,6 +4103,66 @@ const SIGNATURES: &[SignatureDefinition] = &[
         pattern: "F6 42 ?? 01 48 8B FA 48 8B F1 0F 85 ?? ?? ?? ?? 48 8B 52 ?? 48 85 D2 0F 84 ?? ?? ?? ?? 48 89 5C 24 60 48 89 6C 24 68 E8 ?? ?? ?? ?? 33 ED F6 47 ?? 02 74 ?? 0F B6 47 ?? 0F B6 57 ?? 48 8B 4E 10 F3 0F 10 47 ?? 44 8B 47 ?? C1 E2 08 0B D0 0F B6 47 ?? C1 E2 08 0B D0 0F B6 47 ?? C1 E2 08 0B D0 8B 47 ?? C7 01 ?? ?? ?? ?? F3 0F 11 41 0C 89 41 04 48 8D 41 ?? 89 51 08 44 89 41 10 48 89 46 10",
         description: "Target-list render (FUN_180272600+0x07 on 20260825; `(dispatchCtx, list)`): `TEST byte [RDX+0x40],1 (list disabled); … MOV RDX,[RDX+0x38] (target surface); TEST; JZ; … TEST byte [RDI+0x40],2 (clear at start); JZ; MOVZX EAX,byte [RDI+0x24] (R); MOVZX EDX,byte [RDI+0x27] (A); MOV RCX,[RSI+0x10] (gd write); MOVSS XMM0,[RDI+0x28] (z); MOV R8D,[RDI+0x2C] (stencil); compose D3DCOLOR ARGB from bytes 0x27/0x24/0x25/0x26; MOV EAX,[RDI+0x20] (D3DCLEAR flags); MOV dword [RCX],0x00140000 (tag 0, size 0x14); MOVSS [RCX+0xC],z; MOV [RCX+4],flags; LEA RAX,[RCX+0x14]; MOV [RCX+8],color; MOV [RCX+0x10],stencil; MOV [RSI+0x10],RAX`. scene3d_resolve_viewport reads disp8 at +2 and +48 (`scene3d_vp_list_flags_off` 0x40, must agree), +19 (list target off, must equal the attach fn's), the payload offsets +55/+59/+68/+72/+98 (0x24/0x27/0x28/0x2C/0x20 — the list's clear params, informational), imm32 at +101 (`scene3d_vp_clear_tag` 0x00140000 — the record header the DLL's clear viewport emits) and disp8 at +116 (`scene3d_vp_clear_record_size` 0x14). Attests the gd Clear record `{u16 tag 0, u16 size, u32 flags, u32 D3DCOLOR, f32 z, u32 stencil}`. Unique on every build.",
     },
+    SignatureDefinition {
+        name: "component_world_pos",
+        pattern: "40 53 48 83 EC 40 48 8B 81 88 00 00 00 48 8B DA 48 89 02 48 8B 81 90 00 00 00 48 89 42 08 48 8B 81 98 00 00 00 48 8B 49 60 48 89 42 10 48 85 C9",
+        description: "`sequence::Component::world_pos(out)` entry (0x467a0 @20260915, 0x455d0 @20250805, 0x45800 @20261124): `PUSH RBX; SUB RSP,0x40; MOV RAX,[RCX+0x88]; MOV RBX,RDX; MOV [RDX],RAX; MOV RAX,[RCX+0x90]; MOV [RDX+8],RAX; MOV RAX,[RCX+0x98]; MOV RCX,[RCX+0x60]; MOV [RDX+0x10],RAX; TEST RCX,RCX` then recurses into the parent and adds. Pins the local position x/y/z (f64, disp32 at +9/+22/+33) and the parent pointer (disp8 at +40), read by `derive_ui_tree` into `component_pos_offset` / `component_parent_offset`. Touch controls' `ui_tree` sums the same fields itself. Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "component_in_view",
+        pattern: "48 81 EC 88 00 00 00 48 8B 81 88 00 00 00 0F 29 74 24 70 4C 8B C1 48 89 44 24 20",
+        description: "`sequence::Component::in_view()` entry (0x46a90 @20260915, 0x458c0 @20250805, 0x45af0 @20261124): world_pos, then the rect `[pos, pos + size]` against the 1280x720 view widened 20%. `derive_ui_tree` reads the two `ADDSD xmm,[R8+disp32]` size operands (w = 0xA0, h = 0xA8; R8 = this) into `component_size_offset`, and cross-checks the x disp32 at +10 against `component_world_pos`. Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "component_update_visibility",
+        pattern: "48 89 5C 24 08 48 89 74 24 10 57 48 83 EC 20 80 B9 BA 00 00 00 00 48 8B D9 75 ?? C6 81 BA 00 00 00 01 48 8B 49 60",
+        description: "`sequence::Component::update()` = update_visibility (primary-vtable slot 5, shared by ~70 classes; 0x46ba0 @20260915, 0x459d0 @20250805, 0x45c00 @20261124): first-update latch +0xBA, slot 2/6, `slot 7 if chain_flag`, every child's slot 5, then `vis = chain_flag && in_view()` stored at +0xB9. `derive_ui_tree` reads the own-enable byte (`CMP byte [RBX+disp32],0` = 0xB8), the last-visible byte (`CMP [RBX+disp32],DIL` = 0xB9), the children vector (`MOV RAX,[RBX+end]; XOR ESI,ESI; SUB RAX,[RBX+begin]; SAR RAX,3` = 0x70/0x68) and cross-checks the parent disp8 at +37. Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "send_key_event_body",
+        pattern: "8B 79 0C 8B 71 08 45 33 E4 4C 89 65 E0 41 8D 4C 24 20 E8",
+        description: "`send_key_event(KeyEventArgs{target +0, key +8, player +0xC})` body at function+0x24 (0x4e664 @20260915): `MOV EDI,[RCX+0xC] (player); MOV ESI,[RCX+8] (key); XOR R12D,R12D; MOV [RBP-0x20],R12; LEA ECX,[R12+0x20]; CALL operator new` (the InputEvent's key-set head), then `consumed = 0, is_pressed = 1`, the key inserted, `target->vtbl[4](target, &event)` and the set freed with the game CRT — the dispatcher's own auto-repeat path. `derive_component_keys` publishes the entry (`send_key_event`, match - 0x24, 16-aligned, `MOV RAX,RSP` prologue) for touch controls' `ComponentKey` (R46). Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "result_window_actor_move_index",
+        pattern: "48 89 5C 24 18 57 48 83 EC 20 8B B9 ?? ?? ?? ?? 48 8B D9 85 D2 79 ?? 03 D7 48 8D 44 24 38 48 8D 4C 24 30 85 D2 C7 44 24 30 00 00 00 00 48 0F 4E C1 EB ?? 7E ?? 48 8B 89 ?? ?? ?? ?? 03 D7 48 8D 44 24 38 48 2B 8B ?? ?? ?? ?? 4C 8D 44 24 30 48 C1 F9 02 FF C9 3B D1 89 4C 24 30 49 0F 4D C0 89 54 24 38 8B 00 89 83 ?? ?? ?? ?? 8B 93 ?? ?? ?? ?? 48 8B 4B ?? E8 ?? ?? ?? ?? 39 BB ?? ?? ?? ?? 74 ?? C6 43 ?? 01 B0 01",
+        description: "`result_window_actor_move_index(result::WindowActor*, int step)` (0xc6270 @20260915, 0xc6010 @20261124, 0xbc3f0 @20250805; byte-identical apart from the call): the tab index (+0xc8, read at +12, stored at +103, reloaded at +109, compared at +124) moved by `step`, clamped to [0, kinds.size()-1] (kinds vector end +56 / begin +70 = 0xd8 / 0xd0), passed to `find_nearest_valid` on the header GridPanel (disp8 +116 = 0x78; the CALL at +117 must be `grid_find_nearest_valid`), dirty byte (+132 = 0x69) set when it moved. `derive_result_screen` (touch R57). Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "result_windows_pad_input",
+        pattern: "48 89 5C 24 18 57 48 83 EC 20 33 DB 48 89 4C 24 30 48 89 4C 24 38 8B FB 0F 1F ?? 00 00 00 00 00 48 8B 05 ?? ?? ?? ?? 8B 8C 07 ?? ?? ?? ?? 8B C1 D1 E8 A8 01 74 ?? 48 8D 4C 24 30 41 83 C8 FF 8B D3 E8",
+        description: "`result_windows_pad_input(ResultSequence*)` (0xbf570 @20260915, 0xbf350 @20261124, 0xb5d20 @20250805): per side, trg LEFT/RIGHT → `result_window_move_side(&seq, side, ∓1)` (the CALL at +65), UP/DOWN → `result_window_scroll_side`. `derive_result_screen` follows both callees (window_actors disp32 in their `MOV RCX,[RCX+RDI*8+disp32]`: 0x498, 0x470 on 20250805 / 20260224) and finds ResultSequence::onUpdate's state switch before its only call site (touch R57). Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "lang_select_switch",
+        pattern: "48 8B C4 55 41 54 41 55 41 56 41 57 48 8D 68 C8 48 81 EC ?? ?? ?? ?? 48 C7 44 24 ?? FE FF FF FF 48 89 58 10 48 89 70 18 48 89 78 20 0F 29 70 C8 48 8B 05 ?? ?? ?? ?? 48 33 C4 48 89 45 ?? 44 8B F2 4C 8B E9 4C 8B 81 ?? ?? ?? ?? 48 8B 81 ?? ?? ?? ?? 4C 3B C0 0F 84 ?? ?? ?? ?? 4C 63 A1 ?? ?? ?? ?? 48 8D 0D",
+        description: "`lang_select_switch(LanguageWindowActor*, int dir)` (0xa5cb0 @20260915): moves the language selection one step (dir 3/1 = back, 4/2 = forward, clamped, no wrap), relights the old and new language clips and plays the language's voice + select sound itself (A6: self-contained per step). `derive_entry_select` reads the languages vector (`MOV R8,[RCX+begin]` disp32 at +71, `MOV RAX,[RCX+end]` at +78 = begin + 8; 0xa0 / 0xa8), the index (`MOVSXD R12,[RCX+index]` at +94 = 0xc0) and the clip-name table (`LEA RCX,[language_names]` at +98: \"lang1_usr\", \"lang2_usr\", \"lang3_usr\"). Touch R56. Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "language_window_step_switch",
+        pattern: "48 8B F1 48 8D 79 ?? 0F B7 47 ?? 8B 0C C7 83 F9 ?? 0F 87 ?? ?? ?? ?? 8B C1 48 8D 0D ?? ?? ?? ?? 8B 94 81 ?? ?? ?? ?? 48 03 D1 FF E2",
+        description: "`LanguageWindowActor::onUpdate`'s state switch (function+0x16, 0xa5266 @20260915): `MOV RSI,RCX; LEA RDI,[RCX+stack]; MOVZX EAX,word [RDI+cur]; MOV ECX,[RDI+RAX*8]; CMP ECX,n; JA; MOV EAX,ECX; LEA RCX,[image base]; MOV EDX,[RCX+RAX*4+table]; ADD RDX,RCX; JMP RDX` (stack 0x58, cur 0x2a, n 5). `derive_entry_select` takes the choosing state as the case whose block holds the function's one `MOV RCX,RSI; CALL lang_select_switch; CMP dword [RSI+index],0; JL` (3 on every build). Touch R56. Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "player_side_entry_decide",
+        pattern: "40 55 56 57 41 54 41 55 48 83 EC ?? 48 C7 44 24 ?? FE FF FF FF 48 89 9C 24 ?? ?? ?? ?? 0F 29 74 24 ?? 48 8B E9 48 8B 0D ?? ?? ?? ?? 48 8D 91 ?? ?? ?? ?? 44 8B 02 41 8B C0 D1 E8 A8 01 0F 85",
+        description: "`player_side_entry_decide(SideEntry*)` (0xb2a20 @20260915): mode select's START poll — ignored while a pad triggers LEFT/RIGHT; both sides begun → only DUO (mode 1) commits; else the first START side decides, begins every side in DUO, or is attributed to the other side when only that one has begun. `derive_entry_select` reads `started[2]` (`LEA RSI,[RBP+disp8]; CMP byte [RSI],0; JZ` = 0xc) and finds its one call in SelectStyleSequence::onUpdate (`LEA RCX,[RSI+side_entry]` = 0x248). Touch R55. Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "select_style_step_head",
+        pattern: "4C 8D 61 ?? 49 89 73 18 48 8B F1 41 0F B7 4C 24 ?? 4C 89 64 24 ?? 41 8B 14 CC 85 D2 0F 84",
+        description: "`SelectStyleSequence::onUpdate`'s state dispatch (function+0x1f, 0xb0c0f @20260915): `LEA R12,[RCX+stack]; …; MOVZX ECX,word [R12+cur]; …; MOV EDX,[R12+RCX*8]; TEST EDX,EDX; JZ case0`, then `DEC EDX; (register saves;) JZ case_n` … `DEC EDX; JNZ default` with the last case inline (stack 0x78, cur 0x2a). `derive_entry_select` walks the chain and takes the input state as the case whose block holds the `player_side_entry_decide` call (1 on every build; state 2 = the payment windows). Touch R55. Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "payment_window_move_cursor",
+        pattern: "40 55 56 57 41 54 41 55 41 56 41 57 48 8B EC 48 83 EC ?? 48 C7 45 ?? FE FF FF FF 48 89 9C 24 ?? ?? ?? ?? 0F 29 74 24 ?? 44 8B E2 48 8B F1 44 8B 81 ?? ?? ?? ?? 0F 57 F6 48 8B 05",
+        description: "`payment_window_move_cursor(PaymentWindowActor*, int kind)` (0xac7c0 @20260915, 0xac8b0 @20261124, 0xa4960 @20250805): moves a payment window's cursor up (3) or down (4) — item 0 up = return (-1), return up = the last item, past the last = return, from nothing (-2) item 0 — passing over items the player can't pay for, with the move sound, relighting the old and new item itself (A6). `derive_payment_window` cross-checks it (its player read `MOV R8D,[RCX+0xa0]` at +46, the cursor read `MOVSXD RDI,[RSI+0xc8]`, the types vector, and exactly one call from the select state's block) before the touch layer calls it. Touch R67. Unique on every build.",
+    },
+    SignatureDefinition {
+        name: "eam_entry_step_head",
+        pattern: "48 8D 77 ?? 0F B7 46 ?? 8B 0C C6 85 C9 74 ?? 83 F9 3C 0F 85 ?? ?? ?? ?? 4C 63 87 ?? ?? ?? ??",
+        description: "`EAmEntryWindowActor::onUpdate` (primary-vtable slot 6; 0x88560 @20260915) right after its stack-built step table (function+0x78e): `LEA RSI,[RDI+scene_state]; MOVZX EAX,word [RSI+cur]; MOV ECX,[RSI+RAX*8]; TEST ECX,ECX; JZ; CMP ECX,0x3C; JNZ; MOVSXD R8,[RDI+player]` — the card-touch check on the scene state (0x5c, cur 0x2a, player 0x110 on every build). `derive_eam_entry` takes the step state from the following `LEA RBX,[RDI+step_state]; MOVZX EAX,word [RBX+cur]; CMP dword [RBX+RAX*8],2` (0x88), parses the 68-slot table between the function entry and this site (`core::entry_steps`) and fingerprints it against the ark entry-flow ids. Touch R60. Unique on every build.",
+    },
 ];
 
 pub struct SignatureStore {
@@ -3936,6 +4365,131 @@ impl SignatureStore {
         self.derive_song_limit_sites();
         // Identity gate of a plain entry AOB (no cross-signature inputs).
         self.derive_build_ssq_path_v2();
+        // Touch controls' UI-tree anchors (plain AOBs + RTTI; no inputs).
+        self.derive_ui_tree();
+        // The ark draw-callback table (string + data scan; no inputs).
+        self.derive_ark_draw_callbacks();
+    }
+
+    /// Touch R85 (Step 27): gamemdx's ark draw callbacks, read from the
+    /// name → function table it hands the ark (`load_ark_entry_points`;
+    /// 16-byte `{const char* name, void* fn}` entries, `0x2e1710` @20260915):
+    /// `drawFont` (`set_guide_text(holder, text, x%, y%, argb*)`, text
+    /// top-left in screen percent), `drawFontCenter` (measures, then CALLs
+    /// `drawFont` at the centre minus half the size) and `getDrawFontSize`
+    /// (`(holder, text, float* w%, float* h%)`). The table is the one place
+    /// where a pointer to the exact NUL-terminated `"drawFont"` sits between
+    /// `"createFont"` (−16) and `"drawFontCenter"` (+16), with
+    /// `"getDrawFontSize"` at +32; it must be unique, every function inside
+    /// the module, and `drawFontCenter`'s first 0x100 bytes must CALL / JMP
+    /// rel32 to `drawFont` (identity gate). Publishes `ark_draw_font`,
+    /// `ark_draw_font_center` and `ark_get_draw_font_size` together or not
+    /// at all; `services::ark_test_menu` owns the `drawFont` detour.
+    fn derive_ark_draw_callbacks(&mut self) {
+        const TAG: &str = "ark_draw_font";
+        const CENTER_CALL_WINDOW: usize = 0x100;
+        let base = self.base as usize;
+        let size = self.size;
+        let bytes = unsafe { std::slice::from_raw_parts(self.base, size) };
+        // Exact names: NUL-terminated and NUL-preceded.
+        let strings = |name: &str| -> Vec<usize> {
+            let pattern: String = name
+                .bytes()
+                .map(|b| format!("{:02X} ", b))
+                .collect::<String>()
+                + "00";
+            scan_pattern_all(self.base, size, &pattern)
+                .into_iter()
+                .map(|h| h.offset)
+                .filter(|&o| o > 0 && bytes.get(o - 1) == Some(&0))
+                .collect()
+        };
+        let create = strings("createFont");
+        let draw = strings("drawFont");
+        let center = strings("drawFontCenter");
+        let size_of = strings("getDrawFontSize");
+        let read_q = |o: usize| -> Option<usize> {
+            let b = bytes.get(o..o.checked_add(8)?)?;
+            Some(u64::from_le_bytes(b.try_into().ok()?) as usize)
+        };
+        let rva_of = |o: usize| {
+            read_q(o)
+                .and_then(|v| v.checked_sub(base))
+                .filter(|r| *r < size)
+        };
+        let mut tables = Vec::new();
+        for &s in &draw {
+            let q: String = ((base + s) as u64)
+                .to_le_bytes()
+                .iter()
+                .map(|b| format!("{:02X} ", b))
+                .collect();
+            for hit in scan_pattern_all(self.base, size, q.trim_end()) {
+                let p = hit.offset;
+                if p % 8 != 0 || p < 16 {
+                    continue;
+                }
+                let named =
+                    |off: usize, set: &[usize]| rva_of(p + off).is_some_and(|r| set.contains(&r));
+                if named(0, &[s]) && named(16, &center) && named(32, &size_of) {
+                    if !rva_of(p - 16).is_some_and(|r| create.contains(&r)) {
+                        continue;
+                    }
+                    if let (Some(f), Some(c), Some(g)) =
+                        (rva_of(p + 8), rva_of(p + 24), rva_of(p + 40))
+                    {
+                        tables.push((p, f, c, g));
+                    }
+                }
+            }
+        }
+        let (table, draw_fn, center_fn, size_fn) = match tables.as_slice() {
+            [one] => *one,
+            [] => {
+                log_warn!("  [-] {} -- draw-callback table not found", TAG);
+                return;
+            }
+            _ => {
+                log_warn!(
+                    "  [-] {} -- {} draw-callback tables (expected one)",
+                    TAG,
+                    tables.len()
+                );
+                return;
+            }
+        };
+        let calls_draw = (0..CENTER_CALL_WINDOW.saturating_sub(5)).any(|k| {
+            let at = center_fn + k;
+            matches!(bytes.get(at), Some(0xE8) | Some(0xE9))
+                && bytes
+                    .get(at + 1..at + 5)
+                    .and_then(|b| b.try_into().ok())
+                    .map(i32::from_le_bytes)
+                    .is_some_and(|d| (at as i64 + 5 + d as i64) == draw_fn as i64)
+        });
+        if !calls_draw {
+            log_warn!(
+                "  [-] {} -- drawFontCenter (+0x{:X}) does not call drawFont (+0x{:X})",
+                TAG,
+                center_fn,
+                draw_fn
+            );
+            return;
+        }
+        for (name, rva) in [
+            ("ark_draw_font", draw_fn),
+            ("ark_draw_font_center", center_fn),
+            ("ark_get_draw_font_size", size_fn),
+        ] {
+            self.resolved
+                .insert(name.into(), unsafe { self.base.add(rva) });
+            log_info!(
+                "  [+] {} (derived from the draw-callback table @ +0x{:X}) @ +0x{:X}",
+                name,
+                table,
+                rva
+            );
+        }
     }
 
     /// Identity-gate `build_ssq_path_v2` (the 20261027+ disk-probe SSQ path
@@ -10469,6 +11023,2531 @@ impl SignatureStore {
         self.published_value("selectmusic_view_child_offset")
     }
 
+    /// The touch layer's UI-tree anchors (touch design §4.6 v1; research
+    /// `docs/touchscreen_native_research.md` §5, §11):
+    ///
+    /// * the `sequence::Component` field offsets, read from the three
+    ///   Component bodies (`component_world_pos`, `component_in_view`,
+    ///   `component_update_visibility`) — all-or-nothing, each read
+    ///   opcode-checked and cross-checked between the bodies;
+    /// * the PRIMARY vtables of [`UI_CLASS_VTABLES`] (one batched RTTI pass);
+    /// * `grid_on_update` (GridPanel primary-vtable slot 7),
+    ///   `grid_find_nearest_valid` (the game's own "select child i", called
+    ///   from onUpdate right after `is_child_selectable`) and
+    ///   `grid_cur_index_offset` (its entry store `MOV [RCX+disp32],EDX`,
+    ///   which must equal onUpdate's `MOV EDX,[RBX+disp32]` argument).
+    ///
+    /// Fail-closed per group: a miss publishes nothing for that group, and
+    /// `services::ui_tree` stays unavailable (touch controllers fall back).
+    fn derive_ui_tree(&mut self) {
+        self.derive_component_layout();
+        self.derive_ui_class_vtables();
+        self.derive_component_name_offset();
+        self.derive_grid_selection();
+        self.derive_grid_follow();
+        self.derive_music_panel_input();
+        self.derive_select_panels();
+        self.derive_component_keys();
+        self.derive_filter_panel();
+        self.derive_sort_card();
+        self.derive_result_screen();
+        self.derive_entry_select();
+        self.derive_eam_entry();
+    }
+
+    /// Touch R46 (Step 12): the game's `send_key_event` entry (from its
+    /// body signature) and the two gates of `InputEventDispatcher::onUpdate`
+    /// (primary-vtable slot 7) a component-level key mirrors, read on
+    /// 20260915 (20250805 uses R12 as the base, hence the byte walk):
+    ///
+    /// ```text
+    /// … CALL [RAX]; ADD RBX,0x60; DEC RDI; JNZ          ; the InputLocks' update
+    /// CMP byte [R14+enabled],DIL; JZ  …                 ; master gate (View: stage idle)
+    /// … CMP byte [R11+R14*1+player_enabled],0; JZ       ; per-player gate
+    /// ```
+    ///
+    /// `send_key_event` and the gate pair are published independently
+    /// (`dispatcher_enabled_offset`, `dispatcher_player_enabled_offset`,
+    /// all-or-nothing as a pair).
+    fn derive_component_keys(&mut self) {
+        const TAG: &str = "send_key_event";
+        const BODY_AT: usize = 0x24;
+        let base = self.base as usize;
+        match self.get_address("send_key_event_body") {
+            None => log_warn!("  [-] {} -- body signature unresolved", TAG),
+            Some(body) => {
+                let entry = (body as usize).wrapping_sub(BODY_AT);
+                let prologue_ok = entry % 16 == 0
+                    && entry >= base
+                    && self
+                        .module_slice(entry as *const u8, 3)
+                        .is_some_and(|b| b == [0x48, 0x8B, 0xC4]);
+                if prologue_ok {
+                    self.resolved.insert(TAG.into(), entry as *const u8);
+                    log_info!(
+                        "  [+] {} (derived, body - 0x24) @ +0x{:X}",
+                        TAG,
+                        entry - base
+                    );
+                } else {
+                    log_warn!("  [-] {} -- entry prologue out of shape; refusing", TAG);
+                }
+            }
+        }
+
+        const GATES: &str = "dispatcher_gates";
+        const WINDOW: usize = 0xC0;
+        let Some(vt) = self.get_address("ui_vt_input_event_dispatcher") else {
+            return log_warn!("  [-] {} -- InputEventDispatcher vtable unresolved", GATES);
+        };
+        let f = unsafe { (vt.add(7 * 8) as *const *const u8).read_unaligned() };
+        let Some(code) = self.module_slice(f, WINDOW) else {
+            return log_warn!("  [-] {} -- slot 7 outside the module", GATES);
+        };
+        let rd = |c: &[u8], at: usize| -> Option<usize> {
+            let b = c.get(at..at + 4)?;
+            Some(u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        };
+        // DEC RDI; JNZ rel8 — then the master gate.
+        let Some(loop_end) = (0..code.len().saturating_sub(5))
+            .find(|&i| code.get(i..i + 3) == Some(&[0x48, 0xFF, 0xCF][..]) && code[i + 3] == 0x75)
+            .map(|i| i + 5)
+        else {
+            return log_warn!("  [-] {} -- lock-update loop not found", GATES);
+        };
+        // REX(B) 38 /7 mod 10 (CMP r/m8, DIL), SIB 0x24 for an R12 base; JZ rel32.
+        let enabled = (|| {
+            let w = code.get(loop_end..loop_end + 12)?;
+            if w[0] & 0xF0 != 0x40 || w[1] != 0x38 || w[2] & 0xF8 != 0xB8 {
+                return None;
+            }
+            let disp_at = if w[2] & 7 == 4 {
+                (w[3] == 0x24).then_some(4)?
+            } else {
+                3
+            };
+            let off = rd(w, disp_at)?;
+            (w.get(disp_at + 4..disp_at + 6) == Some(&[0x0F, 0x84][..])).then_some(off)
+        })();
+        let Some(enabled) = enabled else {
+            return log_warn!("  [-] {} -- master gate out of shape", GATES);
+        };
+        // REX.XB 80 /7 mod 10 + SIB (CMP byte [base+index*1+disp32],0); JZ rel32.
+        let players: Vec<usize> = (loop_end..code.len().saturating_sub(11))
+            .filter(|&i| {
+                let w = &code[i..i + 11];
+                w[0] == 0x43
+                    && w[1] == 0x80
+                    && w[2] == 0xBC
+                    && w[3] >> 6 == 0
+                    && w[8] == 0
+                    && w[9] == 0x0F
+                    && w[10] == 0x84
+            })
+            .filter_map(|i| rd(code, i + 4))
+            .collect();
+        match players.first() {
+            Some(&p) if (0xC0..0x200).contains(&enabled) && p > enabled && p < enabled + 0x80 => {
+                self.publish_value("dispatcher_enabled_offset", enabled);
+                self.publish_value("dispatcher_player_enabled_offset", p);
+            }
+            Some(&p) => log_warn!(
+                "  [-] {} -- gates 0x{:X} / 0x{:X} out of shape",
+                GATES,
+                enabled,
+                p
+            ),
+            None => log_warn!("  [-] {} -- per-player gate not found", GATES),
+        }
+    }
+
+    /// `send_key_event` entry (touch R46).
+    pub fn send_key_event(&self) -> Option<usize> {
+        self.get_address("send_key_event").map(|p| p as usize)
+    }
+
+    /// `(enabled, player_enabled)` byte offsets of InputEventDispatcher.
+    pub fn dispatcher_gate_offsets(&self) -> Option<(usize, usize)> {
+        Some((
+            self.published_value("dispatcher_enabled_offset")?,
+            self.published_value("dispatcher_player_enabled_offset")?,
+        ))
+    }
+
+    /// FilterPanel's input-side state (touch Step 13, R51), read from its
+    /// input handler (primary-vtable slot 4), byte-identical on 20250805,
+    /// 20260915 and 20261124:
+    ///
+    /// ```text
+    /// CMP byte [RCX+ready],0; JNZ; INC dword [RDX+0x24]       ; not taking input
+    /// CMP qword [RCX+cat],0; JZ; CMP qword [RCX+item],0; JZ   ; both grids
+    /// …  CMP byte [RSI+focus],0; JZ items                      ; category focus
+    ///    MOV RCX,[RSI+cat]; MOV EDI,[RCX+cur_index]; MOV RAX,[RCX]; MOV RDX,RBX; CALL [RAX+0x20]
+    /// ```
+    ///
+    /// Publishes `filter_panel_input_ready_offset` alone and
+    /// `filter_panel_focus_offset` only when the category-grid operand of
+    /// the focus branch equals the null-checked one and its index read is
+    /// `grid_cur_index_offset`.
+    fn derive_filter_panel(&mut self) {
+        const TAG: &str = "filter_panel";
+        const WINDOW: usize = 0x140;
+        const READY: &str = "80 B9 ?? ?? ?? ?? 00 75 ?? FF 42 24";
+        const GRIDS: &str =
+            "48 83 B9 ?? ?? ?? ?? 00 0F 84 ?? ?? ?? ?? 48 83 B9 ?? ?? ?? ?? 00 0F 84";
+        const FOCUS: &str = "80 BE ?? ?? ?? ?? 00 0F 84 ?? ?? ?? ?? 48 8B 8E ?? ?? ?? ?? 8B B9 ?? ?? ?? ?? 48 8B 01 48 8B D3 FF 50 20";
+        let Some(vt) = self.get_address("ui_vt_filter_panel") else {
+            return log_warn!("  [-] {} -- FilterPanel vtable unresolved", TAG);
+        };
+        let f = unsafe { (vt.add(4 * 8) as *const *const u8).read_unaligned() };
+        if self.module_slice(f, WINDOW).is_none() {
+            return log_warn!("  [-] {} -- slot 4 outside the module", TAG);
+        }
+        let once = |pattern: &str| -> Result<*const u8, usize> {
+            let hits = scan_pattern_all(f, WINDOW, pattern);
+            match hits.as_slice() {
+                [h] => Ok(h.address),
+                _ => Err(hits.len()),
+            }
+        };
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+        match once(READY) {
+            Ok(h) if (h as usize) - (f as usize) < 0x60 => {
+                let off = rd32(unsafe { h.add(2) });
+                if (0xC0..0x1000).contains(&off) {
+                    self.publish_value("filter_panel_input_ready_offset", off);
+                } else {
+                    log_warn!("  [-] {} -- ready offset 0x{:X} out of shape", TAG, off);
+                }
+            }
+            Ok(_) => log_warn!("  [-] {} -- ready gate not in the prologue", TAG),
+            Err(n) => log_warn!("  [-] {} -- ready gate found {} times", TAG, n),
+        }
+        let (grids, focus) = match (once(GRIDS), once(FOCUS)) {
+            (Ok(g), Ok(fo)) => (g, fo),
+            (g, fo) => {
+                return log_warn!(
+                    "  [-] {} -- grid checks / focus branch found {:?} / {:?}",
+                    TAG,
+                    g.err(),
+                    fo.err()
+                )
+            }
+        };
+        let (cat, item, focus_off, cat_read, cur_read) = unsafe {
+            (
+                rd32(grids.add(3)),
+                rd32(grids.add(17)),
+                rd32(focus.add(2)),
+                rd32(focus.add(16)),
+                rd32(focus.add(22)),
+            )
+        };
+        let shape = item == cat + 8
+            && cat_read == cat
+            && Some(cur_read) == self.grid_cur_index_offset()
+            && focus_off > item
+            && focus_off < item + 0x40
+            && (0xC0..0x1000).contains(&cat);
+        if shape {
+            self.publish_value("filter_panel_focus_offset", focus_off);
+        } else {
+            log_warn!(
+                "  [-] {} -- grids 0x{:X}/0x{:X}, focus 0x{:X} (reads 0x{:X}/0x{:X}) out of shape; refusing",
+                TAG,
+                cat,
+                item,
+                focus_off,
+                cat_read,
+                cur_read
+            );
+        }
+    }
+
+    /// FilterPanel's input-ready byte (input swallowed while clear).
+    pub fn filter_panel_input_ready_offset(&self) -> Option<usize> {
+        self.published_value("filter_panel_input_ready_offset")
+    }
+
+    /// FilterPanel's focus byte (non-zero = the category grid has focus).
+    pub fn filter_panel_focus_offset(&self) -> Option<usize> {
+        self.published_value("filter_panel_focus_offset")
+    }
+
+    /// SortCard's bottom-bar layer (touch R52): the first test of its
+    /// `onUpdate` (primary-vtable slot 7), `CMP qword [RCX+layer],reg; JZ`
+    /// (`if (!this->bar) return;`), on 20260915 `4C 39 A9 C0 00 00 00 0F 84`.
+    /// The field is a `shared_ptr<BM2D::CLayer>` whose first qword is the
+    /// pool entry of the "music_card_bottom" bar.
+    fn derive_sort_card(&mut self) {
+        const TAG: &str = "sort_card_layer_offset";
+        const WINDOW: usize = 0x60;
+        let Some(vt) = self.get_address("ui_vt_sort_card") else {
+            return log_warn!("  [-] {} -- SortCard vtable unresolved", TAG);
+        };
+        let f = unsafe { (vt.add(7 * 8) as *const *const u8).read_unaligned() };
+        let Some(code) = self.module_slice(f, WINDOW) else {
+            return log_warn!("  [-] {} -- slot 7 outside the module", TAG);
+        };
+        let hit = (0..code.len().saturating_sub(9)).find(|&i| {
+            let w = &code[i..i + 9];
+            (w[0] == 0x48 || w[0] == 0x4C)
+                && w[1] == 0x39
+                && w[2] & 0xC7 == 0x81
+                && w[7] == 0x0F
+                && w[8] == 0x84
+        });
+        let off = hit.and_then(|i| {
+            code.get(i + 3..i + 7)
+                .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize)
+        });
+        match off {
+            Some(o) if (0xC0..0x200).contains(&o) && o % 8 == 0 => self.publish_value(TAG, o),
+            Some(o) => log_warn!("  [-] {} -- offset 0x{:X} out of shape", TAG, o),
+            None => log_warn!("  [-] {} -- layer test not found", TAG),
+        }
+    }
+
+    /// SortCard's bottom-bar layer field (`shared_ptr<CLayer>`).
+    pub fn sort_card_layer_offset(&self) -> Option<usize> {
+        self.published_value("sort_card_layer_offset")
+    }
+
+    /// The stage-result screen (touch R57, Step 15), all-or-nothing:
+    ///
+    /// - `result_window_actor_move_index` (signature): the actor's tab
+    ///   index (four agreeing disp32s), the tab-kind vector (end = begin +
+    ///   8), the header GridPanel disp8; its CALL must be
+    ///   `grid_find_nearest_valid`.
+    /// - `result_windows_pad_input` (signature): its first callee
+    ///   `result_window_move_side` and its scroll callee
+    ///   `result_window_scroll_side` share one shape
+    ///   (`… MOVSXD RDI,EDX; MOV RCX,[RCX]; MOV EDX,R8D; MOV RCX,[RCX+RDI*8+
+    ///   window_actors]; CALL`), both with the same `window_actors` (0x498;
+    ///   0x470 on 20250805 / 20260224); move_side's CALL must be
+    ///   move_index, scroll_side's callee `result_window_scroll_current`
+    ///   (`MOVSXD RAX,[RCX+tab_index]; SHL RAX,4; ADD RAX,[RCX+tabs]`) must
+    ///   read the same tab index and gives the tabs vector.
+    /// - `ResultSequence::onUpdate`'s state switch, the nearest one before
+    ///   pad_input's only call site: `LEA r,[seq+stack]; MOVZX EAX,word
+    ///   [r+cur]; (MOVZX again;) MOV ECX,[r+RAX*8]; (XOR R15D,R15D;) CMP
+    ///   ECX,n; JA; LEA RDX,[image base]; MOV ECX,[RDX+RCX*4+table]; ADD
+    ///   RCX,RDX; JMP RCX`. The tab state is the case whose block holds the
+    ///   pad_input call (the latest case target at or before it, ≤ 0x80
+    ///   bytes before, one case only): 20 on 20260721+, 19 on 20250805 /
+    ///   20260224 (one state fewer) — the numbers differ, so nothing
+    ///   hardcodes them.
+    fn derive_result_screen(&mut self) {
+        const TAG: &str = "result_screen";
+        const SIDE_SHAPE: &str = "40 57 48 83 EC 40 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 60 0F 29 74 24 30 48 63 FA 48 8B 09 41 8B D0 48 8B 8C F9 ?? ?? ?? ?? E8";
+        const SCROLL_CURRENT: &str = "40 57 48 83 EC 40 48 C7 44 24 20 FE FF FF FF 48 89 5C 24 ?? 8B DA 4C 8B D9 48 63 81 ?? ?? ?? ?? 48 C1 E0 04 48 03 81 ?? ?? ?? ??";
+        const TAIL: &str =
+            "83 F9 ?? 0F 87 ?? ?? ?? ?? 48 8D 15 ?? ?? ?? ?? 8B 8C 8A ?? ?? ?? ?? 48 03 CA FF E1";
+        const SWITCH_BACK: usize = 0x4000;
+        let (Some(mi), Some(pi), Some(nearest)) = (
+            self.get_address("result_window_actor_move_index"),
+            self.get_address("result_windows_pad_input"),
+            self.get_address("grid_find_nearest_valid"),
+        ) else {
+            return log_warn!(
+                "  [-] {} -- move_index / pad_input / grid_find_nearest_valid unresolved",
+                TAG
+            );
+        };
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+        let at = |p: *const u8, pattern: &str, len: usize| -> bool {
+            self.module_slice(p, len).is_some()
+                && scan_pattern_all(p, len, pattern)
+                    .first()
+                    .is_some_and(|h| h.address == p)
+        };
+
+        // move_index.
+        let (tab_index, kinds_end, kinds, tab_panel, call) = unsafe {
+            (
+                rd32(mi.add(12)),
+                rd32(mi.add(56)),
+                rd32(mi.add(70)),
+                *mi.add(116) as usize,
+                decode_call_rel32(mi.add(117)),
+            )
+        };
+        let tab_reads = unsafe { [rd32(mi.add(103)), rd32(mi.add(109)), rd32(mi.add(124))] };
+        if tab_reads.iter().any(|&o| o != tab_index)
+            || !(0x60..0x400).contains(&tab_index)
+            || kinds_end != kinds + 8
+            || !(0x60..0x400).contains(&kinds)
+            || tab_panel < 0x60
+            || tab_panel % 8 != 0
+            || call != nearest
+        {
+            return log_warn!(
+                "  [-] {} -- move_index out of shape (tab 0x{:X}/{:?}, kinds 0x{:X}/0x{:X}, panel 0x{:X}, call ok {})",
+                TAG,
+                tab_index,
+                tab_reads,
+                kinds,
+                kinds_end,
+                tab_panel,
+                call == nearest
+            );
+        }
+
+        // move_side / scroll_side / scroll_current.
+        let move_side = unsafe { decode_call_rel32(pi.add(65)) };
+        if !at(move_side, SIDE_SHAPE, 43) || unsafe { decode_call_rel32(move_side.add(42)) } != mi {
+            return log_warn!("  [-] {} -- result_window_move_side out of shape", TAG);
+        }
+        let actors = unsafe { rd32(move_side.add(38)) };
+        let scroll_call = self.module_slice(pi, 0xA0).and_then(|code| {
+            let needle = [0x48, 0x8D, 0x4C, 0x24, 0x38, 0x8B, 0xD3, 0xE8];
+            (0..code.len().saturating_sub(needle.len() + 4))
+                .find(|&i| code.get(i..i + needle.len()) == Some(&needle[..]))
+                .map(|i| unsafe { pi.add(i + needle.len() - 1) })
+        });
+        let Some(scroll_call) = scroll_call else {
+            return log_warn!("  [-] {} -- scroll call not found in pad_input", TAG);
+        };
+        let scroll_side = unsafe { decode_call_rel32(scroll_call) };
+        if !at(scroll_side, SIDE_SHAPE, 43) || unsafe { rd32(scroll_side.add(38)) } != actors {
+            return log_warn!("  [-] {} -- result_window_scroll_side out of shape", TAG);
+        }
+        let scroll_current = unsafe { decode_call_rel32(scroll_side.add(42)) };
+        if !at(scroll_current, SCROLL_CURRENT, 43)
+            || unsafe { rd32(scroll_current.add(28)) } != tab_index
+        {
+            return log_warn!("  [-] {} -- result_window_scroll_current out of shape", TAG);
+        }
+        let tabs = unsafe { rd32(scroll_current.add(39)) };
+        if !(0x60..0x400).contains(&tabs) || tabs % 8 != 0 || !(0x100..0x1000).contains(&actors) {
+            return log_warn!(
+                "  [-] {} -- tabs 0x{:X} / window_actors 0x{:X} out of shape",
+                TAG,
+                tabs,
+                actors
+            );
+        }
+
+        // ResultSequence::onUpdate's state switch.
+        let sites = self.xrefs_to(pi);
+        let [site] = sites.as_slice() else {
+            return log_warn!(
+                "  [-] {} -- pad_input has {} call sites (want 1)",
+                TAG,
+                sites.len()
+            );
+        };
+        let site = *site;
+        let from = (site as usize)
+            .saturating_sub(SWITCH_BACK)
+            .max(self.base as usize);
+        let span = site as usize - from;
+        let v1 = format!(
+            "4C 8D 7F ?? 41 0F B7 47 ?? 41 0F B7 47 ?? 41 8B 0C C7 {}",
+            TAIL
+        );
+        let v2 = format!("49 8D 74 24 ?? 0F B7 46 ?? 8B 0C C6 45 33 FF {}", TAIL);
+        let last = |pattern: &str| {
+            scan_pattern_all(from as *const u8, span, pattern)
+                .last()
+                .map(|h| h.address)
+        };
+        // (stack disp8, cur disp8, tail, second cur disp8)
+        let parsed = match (last(&v1), last(&v2)) {
+            (Some(a), b) if b.map_or(true, |b| b < a) => unsafe {
+                (
+                    *a.add(3) as usize,
+                    *a.add(8) as usize,
+                    a.add(18),
+                    *a.add(13) as usize,
+                )
+            },
+            (_, Some(b)) => unsafe {
+                (
+                    *b.add(4) as usize,
+                    *b.add(8) as usize,
+                    b.add(15),
+                    *b.add(8) as usize,
+                )
+            },
+            _ => return log_warn!("  [-] {} -- onUpdate state switch not found", TAG),
+        };
+        let (stack, cur, tail, cur2) = parsed;
+        let n = unsafe { *tail.add(2) } as usize;
+        let image = unsafe { decode_rip_relative(tail.add(12)) };
+        let table = unsafe { rd32(tail.add(19)) };
+        if cur != cur2
+            || !(0x20..0x30).contains(&cur)
+            || !(0x58..0x200).contains(&stack)
+            || image != self.base
+            || !(8..64).contains(&n)
+            || self
+                .module_slice(unsafe { self.base.add(table) }, (n + 1) * 4)
+                .is_none()
+        {
+            return log_warn!(
+                "  [-] {} -- state switch out of shape (stack 0x{:X}, cur 0x{:X}/0x{:X}, n {}, base ok {})",
+                TAG,
+                stack,
+                cur,
+                cur2,
+                n,
+                image == self.base
+            );
+        }
+        let targets: Vec<usize> = (0..=n)
+            .map(|i| unsafe { rd32(self.base.add(table + i * 4)) } + self.base as usize)
+            .collect();
+        let site = site as usize;
+        let Some(best) = targets.iter().copied().filter(|&t| t <= site).max() else {
+            return log_warn!("  [-] {} -- no case before the pad_input call", TAG);
+        };
+        let cases: Vec<usize> = (0..=n).filter(|&i| targets.get(i) == Some(&best)).collect();
+        let ([tab_state], true) = (cases.as_slice(), site - best < 0x80) else {
+            return log_warn!(
+                "  [-] {} -- tab case ambiguous ({:?}, 0x{:X} before the call)",
+                TAG,
+                cases,
+                site - best
+            );
+        };
+        self.publish_value("result_state_stack_offset", stack);
+        self.publish_value("result_state_cur_offset", cur);
+        self.publish_value("result_state_count", n + 1);
+        self.publish_value("result_tab_state", *tab_state);
+        self.publish_value("result_window_actors_offset", actors);
+        self.publish_value("result_tab_index_offset", tab_index);
+        self.publish_value("result_tab_kinds_offset", kinds);
+        self.publish_value("result_tab_panel_offset", tab_panel);
+        self.publish_value("result_tabs_offset", tabs);
+        self.resolved
+            .insert("result_window_move_side".into(), move_side);
+        log_info!(
+            "  [+] result_window_move_side (derived) @ +0x{:X}",
+            move_side as usize - self.base as usize
+        );
+    }
+
+    /// The stage-result screen layout (see `derive_result_screen`), or
+    /// `None` — the results controller then keeps the v1 behaviour.
+    pub fn result_screen_layout(&self) -> Option<ResultScreenLayout> {
+        Some(ResultScreenLayout {
+            state_stack: self.published_value("result_state_stack_offset")?,
+            state_cur: self.published_value("result_state_cur_offset")?,
+            state_count: self.published_value("result_state_count")? as u32,
+            tab_state: self.published_value("result_tab_state")? as u32,
+            window_actors: self.published_value("result_window_actors_offset")?,
+            tab_index: self.published_value("result_tab_index_offset")?,
+            tab_kinds: self.published_value("result_tab_kinds_offset")?,
+            tab_panel: self.published_value("result_tab_panel_offset")?,
+            tabs: self.published_value("result_tabs_offset")?,
+            move_side: self.get_address("result_window_move_side")? as usize,
+        })
+    }
+
+    /// Mode select and language select (touch R55 / R56, Step 16), two
+    /// fail-closed groups read on 20260915 and swept on every build:
+    ///
+    /// - **Language window**: `lang_select_switch` (signature) gives the
+    ///   languages vector (end = begin + 8), the index field and the clip
+    ///   names table (must read `lang1_usr` … `lang3_usr`, the names the
+    ///   controller targets). `language_window_step_switch` (signature)
+    ///   gives the state stack, its current level and the jump table; the
+    ///   choosing state is the case whose block holds the switch's one
+    ///   `MOV RCX,RSI; CALL lang_select_switch; CMP dword [RSI+index],0;
+    ///   JL` site (the latest case target at or before it, ≤ 0x100 bytes,
+    ///   one case only), and that CMP must read the same index field.
+    /// - **Mode select**: `select_style_step_head` (signature) gives the
+    ///   state stack and its level; the DEC chain after it gives every
+    ///   case's target; `player_side_entry_decide` (signature) gives
+    ///   `started[2]` and its one call in that function (`LEA RCX,
+    ///   [RSI+side_entry]; CALL`, within 0x2000 bytes) picks the input
+    ///   state the same way.
+    fn derive_entry_select(&mut self) {
+        self.derive_language_window();
+        self.derive_mode_select();
+        self.derive_payment_window();
+    }
+
+    fn derive_language_window(&mut self) {
+        const TAG: &str = "language_window";
+        const NAMES: [&[u8]; 3] = [b"lang1_usr\0", b"lang2_usr\0", b"lang3_usr\0"];
+        const SITE_SPAN: usize = 0x500;
+        let (Some(sw), Some(head)) = (
+            self.get_address("lang_select_switch"),
+            self.get_address("language_window_step_switch"),
+        ) else {
+            return log_warn!(
+                "  [-] {} -- lang_select_switch / step switch unresolved",
+                TAG
+            );
+        };
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+        let (items, items_end, index) =
+            unsafe { (rd32(sw.add(71)), rd32(sw.add(78)), rd32(sw.add(94))) };
+        let names = unsafe { decode_rip_relative(sw.add(101)) };
+        if items_end != items + 8
+            || !(0x60..0x400).contains(&items)
+            || !(0x60..0x400).contains(&index)
+            || self.module_slice(names, 24).is_none()
+        {
+            return log_warn!(
+                "  [-] {} -- lang_select_switch out of shape (items 0x{:X}/0x{:X}, index 0x{:X})",
+                TAG,
+                items,
+                items_end,
+                index
+            );
+        }
+        let names_ok = NAMES.iter().enumerate().all(|(i, want)| {
+            let p = unsafe { (names.add(i * 8) as *const usize).read_unaligned() } as *const u8;
+            self.module_slice(p, want.len()) == Some(*want)
+        });
+        if !names_ok {
+            return log_warn!("  [-] {} -- language_names table differs", TAG);
+        }
+        let (stack, cur, n) = unsafe {
+            (
+                *head.add(6) as usize,
+                *head.add(10) as usize,
+                *head.add(16) as usize,
+            )
+        };
+        let image = unsafe { decode_rip_relative(head.add(28)) };
+        let table = rd32(unsafe { head.add(35) });
+        if !(0x20..0x30).contains(&cur)
+            || !(0x40..0x100).contains(&stack)
+            || image != self.base
+            || !(3..16).contains(&n)
+            || self
+                .module_slice(unsafe { self.base.add(table) }, (n + 1) * 4)
+                .is_none()
+        {
+            return log_warn!(
+                "  [-] {} -- step switch out of shape (stack 0x{:X}, cur 0x{:X}, n {})",
+                TAG,
+                stack,
+                cur,
+                n
+            );
+        }
+        // The one `MOV RCX,RSI; CALL sw; CMP dword [RSI+disp32],0; JL` site.
+        let Some(code) = self.module_slice(head, SITE_SPAN) else {
+            return log_warn!("  [-] {} -- step body unreadable", TAG);
+        };
+        let sites: Vec<usize> = (0..code.len().saturating_sub(17))
+            .filter(|&i| {
+                code.get(i..i + 4) == Some(&[0x48, 0x8B, 0xCE, 0xE8][..])
+                    && code.get(i + 8..i + 10) == Some(&[0x83, 0xBE][..])
+                    && code.get(i + 14..i + 17) == Some(&[0x00, 0x0F, 0x8C][..])
+                    && unsafe { decode_call_rel32(head.add(i + 3)) } == sw
+            })
+            .collect();
+        let [site] = sites.as_slice() else {
+            return log_warn!(
+                "  [-] {} -- {} switch call sites (want 1)",
+                TAG,
+                sites.len()
+            );
+        };
+        let site_index = rd32(unsafe { head.add(site + 10) });
+        if site_index != index {
+            return log_warn!(
+                "  [-] {} -- index 0x{:X} at the call site vs 0x{:X} in the switch",
+                TAG,
+                site_index,
+                index
+            );
+        }
+        let site = head as usize + site + 3;
+        let targets: Vec<usize> = (0..=n)
+            .map(|i| rd32(unsafe { self.base.add(table + i * 4) }) + self.base as usize)
+            .collect();
+        let Some(state) = Self::case_holding(&targets, site, 0x100) else {
+            return log_warn!("  [-] {} -- choosing case ambiguous", TAG);
+        };
+        self.publish_value("language_state_stack_offset", stack);
+        self.publish_value("language_state_cur_offset", cur);
+        self.publish_value("language_state_count", n + 1);
+        self.publish_value("language_choosing_state", state);
+        self.publish_value("language_items_offset", items);
+        self.publish_value("language_index_offset", index);
+    }
+
+    /// The unique case of a switch whose target is the latest one at or
+    /// before `site`, at most `span` bytes before it.
+    fn case_holding(targets: &[usize], site: usize, span: usize) -> Option<usize> {
+        let best = targets.iter().copied().filter(|&t| t <= site).max()?;
+        let cases: Vec<usize> = (0..targets.len())
+            .filter(|&i| targets.get(i) == Some(&best))
+            .collect();
+        match cases.as_slice() {
+            [c] if site - best <= span => Some(*c),
+            _ => None,
+        }
+    }
+
+    fn derive_mode_select(&mut self) {
+        const TAG: &str = "mode_select";
+        const HEAD_LEN: usize = 34;
+        const CHAIN_GAP: usize = 40;
+        const MAX_CASES: usize = 12;
+        const SITE_SPAN: usize = 0x2000;
+        let (Some(head), Some(decide)) = (
+            self.get_address("select_style_step_head"),
+            self.get_address("player_side_entry_decide"),
+        ) else {
+            return log_warn!("  [-] {} -- step head / decide unresolved", TAG);
+        };
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() };
+        let (stack, cur) = unsafe { (*head.add(3) as usize, *head.add(16) as usize) };
+        if !(0x20..0x30).contains(&cur) || !(0x40..0x200).contains(&stack) {
+            return log_warn!(
+                "  [-] {} -- state head out of shape (stack 0x{:X}, cur 0x{:X})",
+                TAG,
+                stack,
+                cur
+            );
+        }
+        // started[2]: `LEA RSI,[RBP+disp8]; CMP byte [RSI],0; JZ`.
+        let started = self.module_slice(decide, 0x100).and_then(|code| {
+            let hits: Vec<usize> = (0..code.len().saturating_sub(9))
+                .filter(|&i| {
+                    code.get(i..i + 3) == Some(&[0x48, 0x8D, 0x75][..])
+                        && code.get(i + 4..i + 9) == Some(&[0x80, 0x3E, 0x00, 0x0F, 0x84][..])
+                })
+                .collect();
+            match hits.as_slice() {
+                [i] => code.get(i + 3).map(|b| *b as usize),
+                _ => None,
+            }
+        });
+        let Some(started) = started.filter(|s| (1..0x40).contains(s)) else {
+            return log_warn!("  [-] {} -- decide's started[] read not found", TAG);
+        };
+        // The DEC chain: case 0 = the JZ ending the head; each `DEC EDX`
+        // (≤ 40 bytes of register saves later) a JZ to its case, the last
+        // a JNZ whose fall-through is the last case.
+        let Some(code) = self.module_slice(head, SITE_SPAN) else {
+            return log_warn!("  [-] {} -- step body unreadable", TAG);
+        };
+        let abs = |i: usize| head as usize + i;
+        let jcc = |i: usize| -> usize {
+            (abs(i) + 6).wrapping_add_signed(rd32(unsafe { head.add(i + 2) }) as i32 as isize)
+        };
+        let mut targets = vec![jcc(HEAD_LEN - 6)];
+        let mut p = HEAD_LEN;
+        let mut closed = false;
+        while targets.len() < MAX_CASES {
+            let Some(dec) =
+                (p..p + CHAIN_GAP).find(|&i| code.get(i..i + 2) == Some(&[0xFF, 0xCA][..]))
+            else {
+                break;
+            };
+            let Some(j) = (dec + 2..dec + 2 + CHAIN_GAP).find(|&i| {
+                code.get(i) == Some(&0x0F) && matches!(code.get(i + 1), Some(0x84) | Some(0x85))
+            }) else {
+                break;
+            };
+            if code.get(j + 1) == Some(&0x84) {
+                targets.push(jcc(j));
+                p = j + 6;
+            } else {
+                targets.push(abs(j + 6));
+                closed = true;
+                break;
+            }
+        }
+        if !closed || targets.len() < 3 {
+            return log_warn!(
+                "  [-] {} -- state chain not parsed ({} cases)",
+                TAG,
+                targets.len()
+            );
+        }
+        // `LEA RCX,[RSI+disp32]; CALL decide` — exactly one.
+        let sites: Vec<(usize, usize)> = (0..code.len().saturating_sub(12))
+            .filter(|&i| {
+                code.get(i..i + 3) == Some(&[0x48, 0x8D, 0x8E][..])
+                    && code.get(i + 7) == Some(&0xE8)
+                    && unsafe { decode_call_rel32(head.add(i + 7)) } == decide
+            })
+            .map(|i| (abs(i + 7), rd32(unsafe { head.add(i + 3) }) as usize))
+            .collect();
+        let [(site, side_entry)] = sites.as_slice() else {
+            return log_warn!(
+                "  [-] {} -- {} decide call sites (want 1)",
+                TAG,
+                sites.len()
+            );
+        };
+        if !(0x100..0x1000).contains(side_entry) {
+            return log_warn!(
+                "  [-] {} -- side_entry 0x{:X} out of range",
+                TAG,
+                side_entry
+            );
+        }
+        let Some(state) = Self::case_holding(&targets, *site, 0x200) else {
+            return log_warn!("  [-] {} -- input case ambiguous", TAG);
+        };
+        self.publish_value("mode_state_stack_offset", stack);
+        self.publish_value("mode_state_cur_offset", cur);
+        self.publish_value("mode_state_count", targets.len());
+        self.publish_value("mode_input_state", state);
+        self.publish_value("mode_side_entry_offset", *side_entry);
+        self.publish_value("mode_entry_started_offset", started);
+    }
+
+    /// Mode select's payment windows (touch R67 / R74 / G-P2-1, Step 21),
+    /// read on 20260915 and swept on every build. Everything comes from
+    /// `PaymentWindowActor::onUpdate` (primary-vtable slot 6):
+    ///
+    /// ```text
+    /// MOVZX EAX,word [RCX+stack+cur]; MOV EDX,[RCX+RAX*8+stack]; DEC EDX; …;
+    /// CMP EDX,n; JA; LEA R15,[image]; MOV EAX,[R15+RDX*4+table]   ; states 1..=n+1
+    /// MOV RCX,RDI; CALL refresh; MOVZX EAX,word [RDI+stack+cur];
+    /// CMP dword [RDI+RAX*8+stack],select                          ; after the list step
+    /// select:  MOV RAX,[RCX+view]; CMP [RAX+active],R14D; SETE BL;
+    ///          MOVSXD RAX,[RCX+player] … MOVSXD RCX,[RDI+cursor]; TEST ECX,ECX; JS
+    /// receipt: MOV RAX,[RCX+view]; CMP [RAX+active],R14D; SETE BL; TEST BL,BL; JNZ
+    /// state 1: MOV RBX,[RCX+layer]
+    /// refresh: MOV RBX,[RCX+types]; MOV R12,RCX; CMP RBX,[RCX+types+8]; JZ; …
+    ///          LEA RSI,[RCX+slot_flag] … ADD RSI,8
+    /// ```
+    ///
+    /// The receipt state is the one other case opening with the select
+    /// block's idle read. `payment_window_move_cursor` (signature) is
+    /// published as callable only when it is the select block's one call
+    /// and reads the same player, cursor and types; otherwise the layout
+    /// stands without it (cursor walks). Fail closed.
+    fn derive_payment_window(&mut self) {
+        const TAG: &str = "payment_window";
+        const HEAD: &str = "0F B7 81 ?? ?? ?? ?? 8B 54 C1 ?? FF CA ?? ?? ?? 83 FA ?? 0F 87 ?? ?? ?? ?? 4C 8D 3D ?? ?? ?? ?? 41 8B 84 97";
+        const REFRESH_CALL: &str = "48 8B CF E8 ?? ?? ?? ?? 0F B7 87 ?? ?? ?? ?? 83 7C C7";
+        const REFRESH_BODY: &str = "48 8B 99 ?? ?? ?? ?? 4C 8B E1 48 3B 99 ?? ?? ?? ?? 0F 84";
+        const CURSOR_READ: &str = "48 63 8F ?? ?? ?? ?? 85 C9 0F 88";
+        const SPAN: usize = 0x2400;
+        const HEAD_WINDOW: usize = 0x80;
+        const BLOCK: usize = 0x100;
+        let base = self.base as usize;
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+        let Some(vt) = self.get_address("ui_vt_payment_window_actor") else {
+            return log_warn!("  [-] {} -- PaymentWindowActor vtable unresolved", TAG);
+        };
+        let update = unsafe { (vt.add(6 * 8) as *const *const u8).read_unaligned() };
+        if self.module_slice(update, SPAN).is_none() {
+            return log_warn!("  [-] {} -- onUpdate out of module", TAG);
+        }
+        let heads = scan_pattern_all(update, HEAD_WINDOW, HEAD);
+        let [head] = heads.as_slice() else {
+            return log_warn!("  [-] {} -- {} state heads (want 1)", TAG, heads.len());
+        };
+        let head = head.address;
+        let (level, stack, n) = unsafe {
+            (
+                rd32(head.add(3)),
+                *head.add(10) as usize,
+                *head.add(18) as usize,
+            )
+        };
+        let image = unsafe { decode_rip_relative(head.add(28)) };
+        let table = rd32(unsafe { head.add(36) });
+        let cur = level.wrapping_sub(stack);
+        if !(0x40..0x100).contains(&stack)
+            || !(0x20..0x30).contains(&cur)
+            || !(3..32).contains(&n)
+            || image != self.base
+            || self
+                .module_slice(unsafe { self.base.add(table) }, (n + 1) * 4)
+                .is_none()
+        {
+            return log_warn!(
+                "  [-] {} -- state head out of shape (stack 0x{:X}, cur 0x{:X}, n {})",
+                TAG,
+                stack,
+                cur,
+                n
+            );
+        }
+        // Case i of the table is state i + 1 (the head's DEC).
+        let targets: Vec<usize> = (0..=n)
+            .map(|i| base + rd32(unsafe { self.base.add(table + i * 4) }))
+            .collect();
+        let start = update as usize;
+        if targets
+            .iter()
+            .any(|&t| t < start || t + BLOCK > start + SPAN)
+        {
+            return log_warn!("  [-] {} -- a case lies outside onUpdate", TAG);
+        }
+        let target = |state: usize| targets.get(state.wrapping_sub(1)).copied();
+
+        // The list state: the refresh call's state test.
+        let calls: Vec<*const u8> = scan_pattern_all(update, SPAN, REFRESH_CALL)
+            .into_iter()
+            .map(|r| r.address)
+            .filter(|&p| {
+                rd32(unsafe { p.add(11) }) == level && unsafe { *p.add(18) } as usize == stack
+            })
+            .collect();
+        let [call] = calls.as_slice() else {
+            return log_warn!("  [-] {} -- {} refresh calls (want 1)", TAG, calls.len());
+        };
+        let select = unsafe { *call.add(19) } as usize;
+        let refresh = unsafe { decode_call_rel32(call.add(3)) };
+        let bodies = if self.module_slice(refresh, 0x200).is_some() {
+            scan_pattern_all(refresh, 0x30, REFRESH_BODY)
+        } else {
+            Vec::new()
+        };
+        let [body] = bodies.as_slice() else {
+            return log_warn!("  [-] {} -- refresh body not found", TAG);
+        };
+        let (types, types_end) = unsafe { (rd32(body.address.add(3)), rd32(body.address.add(13))) };
+        let flags = scan_pattern_all(refresh, 0x60, "48 8D B1 ?? ?? ?? ??");
+        let strides = scan_pattern_all(refresh, 0x200, "48 83 C6 08");
+        let (Some(flag), false) = (flags.first(), strides.is_empty()) else {
+            return log_warn!("  [-] {} -- refresh slot walk not found", TAG);
+        };
+        let slot_flag = rd32(unsafe { flag.address.add(3) });
+        let Some(sel_block) = target(select) else {
+            return log_warn!("  [-] {} -- select state {} out of range", TAG, select);
+        };
+        if types_end != types + 8
+            || !(0x60..0x400).contains(&types)
+            || !(0x60..0x400).contains(&slot_flag)
+        {
+            return log_warn!(
+                "  [-] {} -- refresh out of shape (types 0x{:X}/0x{:X}, flag 0x{:X})",
+                TAG,
+                types,
+                types_end,
+                slot_flag
+            );
+        }
+
+        // The select block's idle read, player and cursor.
+        let Some(code) = self
+            .module_slice(sel_block as *const u8, BLOCK)
+            .map(<[u8]>::to_vec)
+        else {
+            return log_warn!("  [-] {} -- select block unreadable", TAG);
+        };
+        let code = code.as_slice();
+        let idle_ok = |c: &[u8]| {
+            c.get(0..3) == Some(&[0x48, 0x8B, 0x81][..])
+                && c.get(7..10) == Some(&[0x44, 0x39, 0xB0][..])
+                && c.get(14..17) == Some(&[0x0F, 0x94, 0xC3][..])
+        };
+        if !idle_ok(code) || code.get(17..20) != Some(&[0x48, 0x63, 0x81][..]) {
+            return log_warn!("  [-] {} -- select block out of shape", TAG);
+        }
+        let idle = code.get(3..7).zip(code.get(10..14));
+        let player = rd32(unsafe { (sel_block as *const u8).add(20) });
+        let cursors = scan_pattern_all(sel_block as *const u8, BLOCK, CURSOR_READ);
+        let [cursor_read] = cursors.as_slice() else {
+            return log_warn!("  [-] {} -- {} cursor reads (want 1)", TAG, cursors.len());
+        };
+        let cursor = rd32(unsafe { cursor_read.address.add(3) });
+        if !(0x60..0x400).contains(&player) || !(0x60..0x400).contains(&cursor) {
+            return log_warn!(
+                "  [-] {} -- player 0x{:X} / cursor 0x{:X} out of range",
+                TAG,
+                player,
+                cursor
+            );
+        }
+
+        // The receipt: the one other case opening with the same idle read
+        // and testing it at once.
+        let mut receipts: Vec<usize> = Vec::new();
+        for (i, &t) in targets.iter().enumerate() {
+            if t == sel_block || targets.get(..i).is_some_and(|prev| prev.contains(&t)) {
+                continue;
+            }
+            let Some(c) = self.module_slice(t as *const u8, 20) else {
+                continue;
+            };
+            if idle_ok(c)
+                && c.get(3..7).zip(c.get(10..14)) == idle
+                && c.get(17..20) == Some(&[0x84, 0xDB, 0x75][..])
+            {
+                receipts.push(i + 1);
+            }
+        }
+        let [receipt] = receipts.as_slice() else {
+            return log_warn!("  [-] {} -- {} receipt cases (want 1)", TAG, receipts.len());
+        };
+
+        // State 1 (open): the window layer.
+        let layer = target(1)
+            .and_then(|t| self.module_slice(t as *const u8, 7))
+            .filter(|c| c.get(0..3) == Some(&[0x48, 0x8B, 0x99][..]))
+            .and_then(|c| c.get(3..7))
+            .map(|d| u32::from_le_bytes([d[0], d[1], d[2], d[3]]) as usize);
+        let Some(layer) = layer.filter(|l| (0x60..0x400).contains(l) && l % 8 == 0) else {
+            return log_warn!("  [-] {} -- open block's layer read not found", TAG);
+        };
+
+        self.publish_value("payment_state_stack_offset", stack);
+        self.publish_value("payment_state_cur_offset", cur);
+        self.publish_value("payment_state_count", n + 2);
+        self.publish_value("payment_select_state", select);
+        self.publish_value("payment_receipt_state", *receipt);
+        self.publish_value("payment_player_offset", player);
+        self.publish_value("payment_layer_offset", layer);
+        self.publish_value("payment_types_offset", types);
+        self.publish_value("payment_cursor_offset", cursor);
+        self.publish_value("payment_slot_flag_offset", slot_flag);
+        self.publish_value("payment_slot_stride", 8);
+
+        // The step routine, cross-checked.
+        let Some(mv) = self.get_address("payment_window_move_cursor") else {
+            return log_warn!("  [-] {} -- move_cursor unresolved (cursor walks)", TAG);
+        };
+        let calls_mv = (0..BLOCK.saturating_sub(5))
+            .filter(|&i| {
+                code.get(i) == Some(&0xE8)
+                    && unsafe { decode_call_rel32((sel_block as *const u8).add(i)) } == mv
+            })
+            .count();
+        let mv_player = rd32(unsafe { mv.add(0x31) });
+        let mv_cursor = scan_pattern_all(
+            mv,
+            0x200,
+            "48 63 BE ?? ?? ?? ?? 4C 8D 3D ?? ?? ?? ?? 41 83 CE FF 83 FF FE",
+        );
+        let mv_types = scan_pattern_all(mv, 0x300, "48 8B BE ?? ?? ?? ?? 48 2B BE ?? ?? ?? ??");
+        let ok = calls_mv == 1
+            && mv_player == player
+            && matches!(mv_cursor.as_slice(), [c] if rd32(unsafe { c.address.add(3) }) == cursor)
+            && !mv_types.is_empty()
+            && mv_types.iter().all(|t| unsafe {
+                rd32(t.address.add(3)) == types_end && rd32(t.address.add(10)) == types
+            });
+        if !ok {
+            return log_warn!(
+                "  [-] {} -- move_cursor cross-check failed ({} calls) -- cursor walks",
+                TAG,
+                calls_mv
+            );
+        }
+        self.publish_value("payment_move_cursor_checked", 1);
+    }
+
+    /// The e-amusement entry window (touch Step 18, design §4.6 v3, R60):
+    ///
+    /// - `eam_entry_step_head` (signature, inside `EAmEntryWindowActor::
+    ///   onUpdate` = the actor's primary-vtable slot 6) gives the scene-state
+    ///   stack, its level field and the player; the `LEA RBX,[RDI+disp32];
+    ///   MOVZX EAX,word [RBX+cur]; CMP dword [RBX+RAX*8],2` after it the
+    ///   step-state stack; onUpdate's `CMP qword [RCX+disp32],R13` (its
+    ///   "no body layer" test, first 0x80 bytes) the body layer.
+    /// - The step table onUpdate builds between its entry and the head is
+    ///   parsed and fingerprinted ([`entry_steps`]); the live-step mask is
+    ///   published in three 32-bit chunks (ids 0–31, 32–63, 64–67).
+    /// - Login family: `update_entryflow_eapass_wait` (id 1) is a jump table
+    ///   on the step stack (`MOVZX EAX,word [RSI+cur]; MOV ECX,[RSI+RAX*8+
+    ///   stack]; CMP ECX,n; JA; MOV EAX,ECX; LEA RDX,[image]; MOV ECX,
+    ///   [RDX+RCX*4+table]; ADD RCX,RDX; JMP RCX`); the login-options state
+    ///   is the case holding its first `LEA r,["se_common_move_02"]` (the
+    ///   card move sound; 1 on every 20260224+ build). Without the new-pass
+    ///   steps (ids 4 / 5 `return_true`) and without that sound the build
+    ///   has the 20250805 login prompt (`eam_login_legacy`).
+    /// - `update_new_eapass_select_flow` (id 4): the `MOV dword [reg+disp32],
+    ///   1` / `,2` pair is the sign-up / transfer choice.
+    ///
+    /// Groups fail closed: the layout + table (`eam_*_offset`, masks), then
+    /// the login family and the choice independently.
+    fn derive_eam_entry(&mut self) {
+        const TAG: &str = "eam_entry";
+        const UPDATE_SPAN: usize = 0x1000;
+        const STEP_SEARCH: usize = 0x200;
+        let (Some(vt), Some(head)) = (
+            self.get_address("ui_vt_eam_entry_window_actor"),
+            self.get_address("eam_entry_step_head"),
+        ) else {
+            return log_warn!("  [-] {} -- window vtable / step head unresolved", TAG);
+        };
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+        let base = self.base as usize;
+        let update = unsafe { (vt.add(6 * 8) as *const usize).read_unaligned() };
+        let head_at = (head as usize).wrapping_sub(update);
+        if update < base || update >= base + self.size || head_at >= UPDATE_SPAN {
+            return log_warn!(
+                "  [-] {} -- step head not inside onUpdate (+0x{:X})",
+                TAG,
+                head_at
+            );
+        }
+        let (scene, cur, player) = unsafe {
+            (
+                *head.add(3) as usize,
+                *head.add(7) as usize,
+                rd32(head.add(27)),
+            )
+        };
+        // The step stack: `48 8D 9F d32 0F B7 43 cur 83 3C C3 02`.
+        let step = self.module_slice(head, STEP_SEARCH).and_then(|code| {
+            let hits: Vec<usize> = (0..code.len().saturating_sub(15))
+                .filter(|&i| {
+                    code.get(i..i + 3) == Some(&[0x48, 0x8D, 0x9F][..])
+                        && code.get(i + 7..i + 10) == Some(&[0x0F, 0xB7, 0x43][..])
+                        && code.get(i + 10) == Some(&(cur as u8))
+                        && code.get(i + 11..i + 15) == Some(&[0x83, 0x3C, 0xC3, 0x02][..])
+                })
+                .collect();
+            match hits.as_slice() {
+                [i] => Some(rd32(unsafe { head.add(i + 3) })),
+                _ => None,
+            }
+        });
+        // The body layer: `4C 39 A9 d32` (CMP [RCX+disp32],R13).
+        let body = self
+            .module_slice(update as *const u8, 0x80)
+            .and_then(|code| {
+                (0..code.len().saturating_sub(7))
+                    .find(|&i| code.get(i..i + 3) == Some(&[0x4C, 0x39, 0xA9][..]))
+                    .map(|i| rd32(unsafe { (update as *const u8).add(i + 3) }))
+            });
+        let (Some(step), Some(body)) = (step, body) else {
+            return log_warn!("  [-] {} -- step stack / body layer read not found", TAG);
+        };
+        if !(0x20..0x30).contains(&cur)
+            || !(0x40..0x100).contains(&scene)
+            || !(0x40..0x200).contains(&step)
+            || step < scene + cur + 2
+            || !(0x80..0x400).contains(&player)
+            || !(0x80..0x400).contains(&body)
+        {
+            return log_warn!(
+                "  [-] {} -- layout out of shape (scene 0x{:X}, step 0x{:X}, cur 0x{:X}, player 0x{:X}, body 0x{:X})",
+                TAG,
+                scene,
+                step,
+                cur,
+                player,
+                body
+            );
+        }
+        let Some(code) = self.module_slice(update as *const u8, head_at) else {
+            return log_warn!("  [-] {} -- onUpdate unreadable", TAG);
+        };
+        let layout = entry_steps::frame_delta(code).and_then(|delta| {
+            entry_steps::parse_table(code, update, delta, (base, base + self.size))
+        });
+        let Some(table) = layout.as_deref().and_then(entry_steps::check_layout) else {
+            return log_warn!(
+                "  [-] {} -- step table {} (want the ark entry-flow layout)",
+                TAG,
+                if layout.is_some() {
+                    "differs"
+                } else {
+                    "not parsed"
+                }
+            );
+        };
+        self.publish_value("eam_scene_state_offset", scene);
+        self.publish_value("eam_step_state_offset", step);
+        self.publish_value("eam_state_cur_offset", cur);
+        self.publish_value("eam_player_offset", player);
+        self.publish_value("eam_body_layer_offset", body);
+        self.publish_value("eam_step_live_mask_lo", (table.live & 0xFFFF_FFFF) as usize);
+        self.publish_value(
+            "eam_step_live_mask_mid",
+            ((table.live >> 32) & 0xFFFF_FFFF) as usize,
+        );
+        self.publish_value("eam_step_live_mask_hi", (table.live >> 64) as usize);
+        self.derive_eam_login(
+            table.eapass_wait,
+            step,
+            cur,
+            table.new_pass_select.is_none(),
+        );
+        if let Some(select) = table.new_pass_select {
+            self.derive_eam_signup_choice(select);
+        }
+        self.derive_eam_name(table.dancer_name, step, cur);
+        self.derive_eam_region(table.region, step, cur, body);
+    }
+
+    /// Offsets `i` in `code` (starting at `f`) of a `LEA r64,[rip+d]` whose
+    /// target holds `want`.
+    fn lea_sites(&self, f: *const u8, code: &[u8], want: &[u8]) -> Vec<usize> {
+        (0..code.len().saturating_sub(7))
+            .filter(|&i| {
+                matches!(code.get(i), Some(0x48) | Some(0x4C))
+                    && code.get(i + 1) == Some(&0x8D)
+                    && code.get(i + 2).is_some_and(|m| m & 0xC7 == 0x05)
+                    && {
+                        let t = unsafe { decode_rip_relative(f.add(i + 3)) };
+                        self.module_slice(t, want.len()) == Some(want)
+                    }
+            })
+            .collect()
+    }
+
+    /// The longest readable slice of up to `max` bytes at `f` (whole
+    /// 0x100-byte steps).
+    fn module_slice_upto(&self, f: *const u8, max: usize) -> Option<&[u8]> {
+        let len = (0..=max)
+            .rev()
+            .step_by(0x100)
+            .find(|&n| self.module_slice(f, n).is_some())?;
+        self.module_slice(f, len)
+    }
+
+    /// The dancer-name step (touch Step 20, R72; sweep F §4.1), from
+    /// `update_entry_dancer_name` (step id 63):
+    ///
+    /// - its head: `MOV R13D,[RCX+cursor]` (the old cursor the relabel
+    ///   compares with), `LEA R14,[RCX+step]`, the step stack's jump table
+    ///   (`CMP ECX,n; JA; MOV EAX,ECX; MOV ECX,[RSI+RCX*4+table]; ADD
+    ///   RCX,RSI; JMP RCX`, RSI = the image base);
+    /// - the keyboard sub-state = the case holding the function's one
+    ///   `LEA r,["se_epass_auth_move"]` (the cursor move sound); its first
+    ///   instructions `MOV RAX,[R12+view]; CMP dword [RAX+active],EBX` (the
+    ///   window-active test the typing makes);
+    /// - the confirm window's sub-state = the case holding `MOV EDX,0x63;
+    ///   LEA R8D,[RDX-0x59]` (its `view_open(…, 99, 10)`), three before the
+    ///   keyboard (0x10 / 0x13 on 20260224+, 0xc / 0xf on 20250805);
+    /// - the key table (`CMP byte [RAX+RSI+table],'n'`) and the word table
+    ///   (`CMP qword [RSI+RDI*8+table],0`) are compared with
+    ///   `entry_steps::NAME_KEY_CHARS` / `NAME_KEY_WORDS`: a match permits
+    ///   the replicated relabel (`eam_name_tables`), else the touch layer
+    ///   walks.
+    fn derive_eam_name(&mut self, f: usize, step: usize, cur: usize) {
+        const TAG: &str = "eam_name";
+        const FN_SPAN: usize = 0x2000;
+        const HEAD_SPAN: usize = 0x100;
+        const CASE_SPAN: usize = 0x400;
+        const MOVE_SE: &[u8] = b"se_epass_auth_move\0";
+        const VIEW_OPEN: [u8; 9] = [0xBA, 0x63, 0x00, 0x00, 0x00, 0x44, 0x8D, 0x42, 0xA7];
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+        let fp = f as *const u8;
+        let Some(code) = self.module_slice_upto(fp, FN_SPAN) else {
+            return log_warn!("  [-] {} -- step function unreadable", TAG);
+        };
+        let at = |i: usize, want: &[u8]| code.get(i..i + want.len()) == Some(want);
+        let heads: Vec<usize> = (0..HEAD_SPAN.min(code.len()).saturating_sub(67))
+            .filter(|&i| {
+                at(i, &[0x44, 0x8B, 0xA9])
+                    && at(i + 7, &[0x44, 0x89, 0x6C, 0x24])
+                    && at(i + 12, &[0x4C, 0x8D, 0xB1])
+                    && at(i + 19, &[0x41, 0x0F, 0xB7, 0x46])
+                    && at(i + 24, &[0x41, 0x8B, 0x0C, 0xC6, 0x48, 0x8D, 0x35])
+                    && at(i + 42, &[0x33, 0xDB, 0x83, 0xF9])
+                    && at(i + 47, &[0x0F, 0x87])
+                    && at(i + 53, &[0x8B, 0xC1, 0x8B, 0x8C, 0x8E])
+                    && at(i + 62, &[0x48, 0x03, 0xCE, 0xFF, 0xE1])
+            })
+            .collect();
+        let [h] = heads.as_slice() else {
+            return log_warn!("  [-] {} -- {} step switches (want 1)", TAG, heads.len());
+        };
+        let hp = unsafe { fp.add(*h) };
+        let cursor = rd32(unsafe { hp.add(3) });
+        let h_step = rd32(unsafe { hp.add(15) });
+        let h_cur = unsafe { *hp.add(23) as usize };
+        let image = unsafe { decode_rip_relative(hp.add(31)) };
+        let n = unsafe { *hp.add(46) as usize };
+        let table = rd32(unsafe { hp.add(58) });
+        if h_step != step
+            || h_cur != cur
+            || image != self.base
+            || !(4..64).contains(&n)
+            || !(0x100..0x400).contains(&cursor)
+            || self
+                .module_slice(unsafe { self.base.add(table) }, (n + 1) * 4)
+                .is_none()
+        {
+            return log_warn!(
+                "  [-] {} -- step switch out of shape (cursor 0x{:X}, stack 0x{:X}, n {})",
+                TAG,
+                cursor,
+                h_step,
+                n
+            );
+        }
+        let targets: Vec<usize> = (0..=n)
+            .map(|i| rd32(unsafe { self.base.add(table + i * 4) }) + self.base as usize)
+            .collect();
+        let moves = self.lea_sites(fp, code, MOVE_SE);
+        let views: Vec<usize> = (0..code.len().saturating_sub(VIEW_OPEN.len()))
+            .filter(|&i| at(i, &VIEW_OPEN))
+            .collect();
+        let (keyboard, confirm) = match (moves.as_slice(), views.as_slice()) {
+            ([m], [v]) => (
+                Self::case_holding(&targets, f + m, CASE_SPAN),
+                Self::case_holding(&targets, f + v, CASE_SPAN),
+            ),
+            _ => (None, None),
+        };
+        let (Some(keyboard), Some(confirm)) = (keyboard, confirm) else {
+            return log_warn!(
+                "  [-] {} -- keyboard / confirm case not found ({} move sounds, {} view opens)",
+                TAG,
+                moves.len(),
+                views.len()
+            );
+        };
+        if keyboard != confirm + 3 {
+            return log_warn!(
+                "  [-] {} -- keyboard 0x{:X} / confirm 0x{:X} out of order",
+                TAG,
+                keyboard,
+                confirm
+            );
+        }
+        // `MOV RAX,[R12+view]; CMP dword [RAX+active],EBX` at the case.
+        let kb = targets.get(keyboard).copied().unwrap_or(0) as *const u8;
+        let active = self.module_slice(kb, 0x20).and_then(|c| {
+            (0..0x10).find_map(|i| {
+                (c.get(i..i + 4) == Some(&[0x49, 0x8B, 0x84, 0x24][..])
+                    && c.get(i + 8..i + 10) == Some(&[0x39, 0x98][..]))
+                .then(|| {
+                    (
+                        rd32(unsafe { kb.add(i + 4) }),
+                        rd32(unsafe { kb.add(i + 10) }),
+                    )
+                })
+            })
+        });
+        let Some((view, view_active)) = active
+            .filter(|(v, a)| (0x80..0x200).contains(v) && v % 8 == 0 && (0x40..0x400).contains(a))
+        else {
+            return log_warn!(
+                "  [-] {} -- window-active test not found at the keyboard",
+                TAG
+            );
+        };
+        // The key and word tables.
+        let find = |want: &[u8], tail: u8| {
+            (0..code.len().saturating_sub(want.len() + 5))
+                .find(|&i| at(i, want) && code.get(i + want.len() + 4) == Some(&tail))
+                .map(|i| rd32(unsafe { fp.add(i + want.len()) }))
+        };
+        let chars_ok = find(&[0x80, 0xBC, 0x30], b'n').is_some_and(|t| {
+            self.module_slice(unsafe { self.base.add(t) }, 50)
+                == Some(&entry_steps::NAME_KEY_CHARS[..])
+        });
+        let words_ok = find(&[0x48, 0x83, 0xBC, 0xFE], 0).is_some_and(|t| {
+            self.module_slice(unsafe { self.base.add(t) }, 50 * 8)
+                .is_some_and(|_| {
+                    entry_steps::NAME_KEY_WORDS
+                        .iter()
+                        .enumerate()
+                        .all(|(i, want)| {
+                            let p = unsafe {
+                                (self.base.add(t + i * 8) as *const usize).read_unaligned()
+                            };
+                            if want.is_empty() {
+                                return p == 0;
+                            }
+                            let mut s = want.as_bytes().to_vec();
+                            s.push(0);
+                            self.module_slice(p as *const u8, s.len()) == Some(&s[..])
+                        })
+                })
+        });
+        self.publish_value("eam_name_cursor_offset", cursor);
+        self.publish_value("eam_name_keyboard_state", keyboard);
+        self.publish_value("eam_name_confirm_state", confirm);
+        self.publish_value("eam_view_offset", view);
+        self.publish_value("eam_view_active_offset", view_active);
+        if chars_ok && words_ok {
+            self.publish_value("eam_name_tables", 1);
+        } else {
+            log_warn!(
+                "  [-] {} -- key tables differ (chars {}, words {}): touch walks the cursor",
+                TAG,
+                chars_ok,
+                words_ok
+            );
+        }
+    }
+
+    /// The region step (touch Step 20, R73; sweep F §4.2), from
+    /// `eam_entry_window_actor_update_select_region` (step id 64):
+    ///
+    /// - its dispatch `LEA R13,[RCX+step]; …; MOV EDX,[R13+RCX*8]; TEST
+    ///   EDX,EDX; JZ; DEC EDX; JZ` — the cursor sub-state is 1;
+    /// - of its direct calls, `update_keyboard_view` is the one reading
+    ///   `MOV EAX,[RDX+page]; IMUL EAX,ECX; …; MOV RAX,[RDX+codes+8]; SUB
+    ///   RAX,[RDX+codes]; …; CMP dword [RDX+row],0; …; MOVSXD RAX,[RDX+
+    ///   index]` and then calling `region_set_visible`;
+    /// - `region_set_visible` is accepted when it is the user of
+    ///   `"region%02d_usr/region_%s_usr"`, reads the same codes vector and
+    ///   the window's body layer (`eam_region_set_visible`; without it the
+    ///   touch layer walks).
+    fn derive_eam_region(&mut self, f: usize, step: usize, cur: usize, body: usize) {
+        const TAG: &str = "eam_region";
+        const FN_SPAN: usize = 0x1800;
+        const HEAD_SPAN: usize = 0x100;
+        const VIEW_SPAN: usize = 0x80;
+        const RSV_SPAN: usize = 0x300;
+        const RSV_STR: &[u8] = b"region%02d_usr/region_%s_usr\0";
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+        let fp = f as *const u8;
+        let Some(code) = self.module_slice_upto(fp, FN_SPAN) else {
+            return log_warn!("  [-] {} -- step function unreadable", TAG);
+        };
+        let at = |c: &[u8], i: usize, want: &[u8]| c.get(i..i + want.len()) == Some(want);
+        let head = (0..HEAD_SPAN.min(code.len()).saturating_sub(36)).find(|&i| {
+            at(code, i, &[0x4C, 0x8D, 0xA9])
+                && rd32(unsafe { fp.add(i + 3) }) == step
+                && at(code, i + 7, &[0x4C, 0x89, 0x6C, 0x24])
+                && at(code, i + 12, &[0x41, 0x0F, 0xB7, 0x4D, cur as u8])
+                && at(code, i + 17, &[0x41, 0x8B, 0x54, 0xCD, 0x00])
+                && at(code, i + 22, &[0x85, 0xD2, 0x0F, 0x84])
+                && at(code, i + 30, &[0xFF, 0xCA, 0x0F, 0x84])
+        });
+        if head.is_none() {
+            return log_warn!("  [-] {} -- step dispatch not found", TAG);
+        }
+        let module = (self.base as usize, self.base as usize + self.size);
+        let mut calls: Vec<usize> = (0..code.len().saturating_sub(5))
+            .filter(|&i| code.get(i) == Some(&0xE8))
+            .map(|i| unsafe { decode_call_rel32(fp.add(i)) } as usize)
+            .filter(|t| (module.0..module.1).contains(t))
+            .collect();
+        calls.sort_unstable();
+        calls.dedup();
+        let views: Vec<(usize, usize, usize, usize, usize)> = calls
+            .iter()
+            .filter_map(|&t| {
+                let tp = t as *const u8;
+                let c = self.module_slice(tp, VIEW_SPAN + 0x20)?;
+                let i = (0..VIEW_SPAN).find(|&i| {
+                    at(c, i, &[0x8B, 0x82])
+                        && at(c, i + 6, &[0x0F, 0xAF, 0xC1, 0x4C, 0x63, 0xC0])
+                        && at(c, i + 12, &[0x48, 0x8B, 0x82])
+                        && at(c, i + 19, &[0x48, 0x2B, 0x82])
+                })?;
+                let page = rd32(unsafe { tp.add(i + 2) });
+                let end = rd32(unsafe { tp.add(i + 15) });
+                let codes = rd32(unsafe { tp.add(i + 22) });
+                let r = (i..VIEW_SPAN)
+                    .find(|&k| at(c, k, &[0x83, 0xBA]) && c.get(k + 6) == Some(&0))?;
+                let x = (r..VIEW_SPAN).find(|&k| at(c, k, &[0x48, 0x63, 0x82]))?;
+                let call = (x..VIEW_SPAN + 0x10).find(|&k| c.get(k) == Some(&0xE8))?;
+                let rsv = unsafe { decode_call_rel32(tp.add(call)) } as usize;
+                (end == codes + 8).then(|| {
+                    (
+                        rd32(unsafe { tp.add(x + 3) }),
+                        rd32(unsafe { tp.add(r + 2) }),
+                        page,
+                        codes,
+                        rsv,
+                    )
+                })
+            })
+            .collect();
+        let [(index, row, page, codes, rsv)] = views.as_slice() else {
+            return log_warn!("  [-] {} -- {} keyboard views (want 1)", TAG, views.len());
+        };
+        let (index, row, page, codes, rsv) = (*index, *row, *page, *codes, *rsv);
+        if row != index + 4
+            || page != row + 4
+            || !(page + 4..=page + 8).contains(&codes)
+            || !(0x100..0x400).contains(&index)
+        {
+            return log_warn!(
+                "  [-] {} -- fields out of shape (index 0x{:X}, row 0x{:X}, page 0x{:X}, codes 0x{:X})",
+                TAG,
+                index,
+                row,
+                page,
+                codes
+            );
+        }
+        self.publish_value("eam_region_index_offset", index);
+        self.publish_value("eam_region_row_offset", row);
+        self.publish_value("eam_region_page_offset", page);
+        self.publish_value("eam_region_codes_offset", codes);
+        self.publish_value("eam_region_cursor_state", 1);
+        // region_set_visible: the string's user, the same vector, the body.
+        let rp = rsv as *const u8;
+        let verified = self.module_slice(rp, RSV_SPAN).is_some_and(|c| {
+            let mut vec_read = [0x4C, 0x8B, 0x01, 0x49, 0x8B, 0x80, 0, 0, 0, 0];
+            vec_read[6..].copy_from_slice(&(codes as u32 + 8).to_le_bytes());
+            let mut begin_read = [0x49, 0x8B, 0x88, 0, 0, 0, 0];
+            begin_read[3..].copy_from_slice(&(codes as u32).to_le_bytes());
+            let mut body_read = [0x48, 0x8B, 0x89, 0, 0, 0, 0];
+            body_read[3..].copy_from_slice(&(body as u32).to_le_bytes());
+            let has = |w: &[u8]| (0..c.len().saturating_sub(w.len())).any(|i| at(c, i, w));
+            has(&vec_read)
+                && has(&begin_read)
+                && has(&body_read)
+                && !self.lea_sites(rp, c, RSV_STR).is_empty()
+        });
+        if verified {
+            self.resolved.insert("eam_region_set_visible".into(), rp);
+            log_info!(
+                "  [+] eam_region_set_visible (derived) @ +0x{:X}",
+                rsv - self.base as usize
+            );
+        } else {
+            log_warn!(
+                "  [-] {} -- region_set_visible not verified: touch walks the cursor",
+                TAG
+            );
+        }
+    }
+
+    /// The login-options sub-state of `update_entryflow_eapass_wait`, or
+    /// the legacy login prompt (see [`Self::derive_eam_entry`]).
+    fn derive_eam_login(&mut self, eapass: usize, step: usize, cur: usize, no_new_pass: bool) {
+        const TAG: &str = "eam_login";
+        const FN_SPAN: usize = 0x2000;
+        const HEAD_SPAN: usize = 0x200;
+        const CASE_SPAN: usize = 0x600;
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+        let f = eapass as *const u8;
+        let len = (0..=FN_SPAN)
+            .rev()
+            .step_by(0x100)
+            .find(|&n| self.module_slice(f, n).is_some())
+            .unwrap_or(0);
+        let Some(code) = self.module_slice(f, len) else {
+            return log_warn!("  [-] {} -- eapass_wait unreadable", TAG);
+        };
+        const MOVE_SE: &[u8] = b"se_common_move_02\0";
+        let move_site = (0..code.len().saturating_sub(7)).find(|&i| {
+            matches!(code.get(i), Some(0x48) | Some(0x4C))
+                && code.get(i + 1) == Some(&0x8D)
+                && code.get(i + 2).is_some_and(|m| m & 0xC7 == 0x05)
+                && {
+                    let t = unsafe { decode_rip_relative(f.add(i + 3)) };
+                    self.module_slice(t, MOVE_SE.len()) == Some(MOVE_SE)
+                }
+        });
+        let Some(site) = move_site else {
+            if no_new_pass {
+                // 20250805: the login prompt without cards.
+                return self.publish_value("eam_login_legacy", 1);
+            }
+            return log_warn!("  [-] {} -- card move sound not found in eapass_wait", TAG);
+        };
+        // The jump table head.
+        let at = |code: &[u8], i: usize, want: &[u8]| code.get(i..i + want.len()) == Some(want);
+        let heads: Vec<usize> = (0..HEAD_SPAN.min(code.len()).saturating_sub(45))
+            .filter(|&i| {
+                at(code, i, &[0x0F, 0xB7, 0x86])
+                    && at(code, i + 7, &[0x8B, 0x8C, 0xC6])
+                    && at(code, i + 14, &[0x83, 0xF9])
+                    && at(code, i + 17, &[0x0F, 0x87])
+                    && at(code, i + 23, &[0x8B, 0xC1, 0x48, 0x8D, 0x15])
+                    && at(code, i + 32, &[0x8B, 0x8C, 0x8A])
+                    && at(code, i + 39, &[0x48, 0x03, 0xCA, 0xFF, 0xE1])
+            })
+            .collect();
+        let [h] = heads.as_slice() else {
+            return log_warn!("  [-] {} -- {} step switches (want 1)", TAG, heads.len());
+        };
+        let hp = unsafe { f.add(*h) };
+        let (h_cur, h_stack, n) = (
+            rd32(unsafe { hp.add(3) }),
+            rd32(unsafe { hp.add(10) }),
+            unsafe { *hp.add(16) as usize },
+        );
+        let image = unsafe { decode_rip_relative(hp.add(28)) };
+        let table = rd32(unsafe { hp.add(35) });
+        if h_stack != step
+            || h_cur != step + cur
+            || image != self.base
+            || !(2..32).contains(&n)
+            || self
+                .module_slice(unsafe { self.base.add(table) }, (n + 1) * 4)
+                .is_none()
+        {
+            return log_warn!(
+                "  [-] {} -- step switch out of shape (stack 0x{:X}, cur 0x{:X}, n {})",
+                TAG,
+                h_stack,
+                h_cur,
+                n
+            );
+        }
+        let targets: Vec<usize> = (0..=n)
+            .map(|i| rd32(unsafe { self.base.add(table + i * 4) }) + self.base as usize)
+            .collect();
+        let Some(state) = Self::case_holding(&targets, eapass + site, CASE_SPAN) else {
+            return log_warn!("  [-] {} -- login-options case ambiguous", TAG);
+        };
+        self.publish_value("eam_login_options_state", state);
+    }
+
+    /// `update_new_eapass_select_flow`'s choice field: its
+    /// `MOV dword [reg+disp32],1` / `,2` pair (one register, one field).
+    fn derive_eam_signup_choice(&mut self, select: usize) {
+        const TAG: &str = "eam_signup_choice";
+        const SPAN: usize = 0x600;
+        let Some(code) = self.module_slice(select as *const u8, SPAN) else {
+            return log_warn!("  [-] {} -- select flow unreadable", TAG);
+        };
+        let stores = |value: u8| -> Vec<(u8, usize)> {
+            (0..code.len().saturating_sub(10))
+                .filter(|&i| {
+                    code.get(i) == Some(&0xC7)
+                        && code
+                            .get(i + 1)
+                            .is_some_and(|m| (0x80..=0x87).contains(m) && *m != 0x84)
+                        && code.get(i + 6..i + 10) == Some(&[value, 0, 0, 0][..])
+                })
+                .filter_map(|i| {
+                    let b = code.get(i + 2..i + 6)?;
+                    Some((
+                        code[i + 1],
+                        u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as usize,
+                    ))
+                })
+                .collect()
+        };
+        let (one, two) = (stores(1), stores(2));
+        let [a] = one.as_slice() else {
+            return log_warn!("  [-] {} -- {} choice=1 stores (want 1)", TAG, one.len());
+        };
+        if two.as_slice() != [*a] || !(0x100..0x400).contains(&a.1) {
+            return log_warn!("  [-] {} -- choice=1 / choice=2 stores differ", TAG);
+        }
+        self.publish_value("eam_signup_choice_offset", a.1);
+    }
+
+    /// The entry window's layout (see `derive_eam_entry`), or `None` — the
+    /// entry controller then stays inert.
+    pub fn eam_entry_layout(&self) -> Option<EamEntryLayout> {
+        let chunk = |n: &str| self.published_value(n).map(|v| v as u128 & 0xFFFF_FFFF);
+        let live = chunk("eam_step_live_mask_lo")?
+            | chunk("eam_step_live_mask_mid")? << 32
+            | chunk("eam_step_live_mask_hi")? << 64;
+        Some(EamEntryLayout {
+            scene_state: self.published_value("eam_scene_state_offset")?,
+            step_state: self.published_value("eam_step_state_offset")?,
+            state_cur: self.published_value("eam_state_cur_offset")?,
+            player: self.published_value("eam_player_offset")?,
+            body_layer: self.published_value("eam_body_layer_offset")?,
+            live,
+            login_options_state: self
+                .published_value("eam_login_options_state")
+                .map(|v| v as u32),
+            login_legacy: self.published_value("eam_login_legacy").is_some(),
+            signup_choice: self.published_value("eam_signup_choice_offset"),
+            name: self.eam_name_layout(),
+            region: self.eam_region_layout(),
+        })
+    }
+
+    fn eam_name_layout(&self) -> Option<EamNameLayout> {
+        Some(EamNameLayout {
+            cursor: self.published_value("eam_name_cursor_offset")?,
+            keyboard_state: self.published_value("eam_name_keyboard_state")? as u32,
+            confirm_state: self.published_value("eam_name_confirm_state")? as u32,
+            view: self.published_value("eam_view_offset")?,
+            view_active: self.published_value("eam_view_active_offset")?,
+            tables_ok: self.published_value("eam_name_tables").is_some(),
+        })
+    }
+
+    fn eam_region_layout(&self) -> Option<EamRegionLayout> {
+        Some(EamRegionLayout {
+            index: self.published_value("eam_region_index_offset")?,
+            row: self.published_value("eam_region_row_offset")?,
+            page: self.published_value("eam_region_page_offset")?,
+            codes: self.published_value("eam_region_codes_offset")?,
+            cursor_state: self.published_value("eam_region_cursor_state")? as u32,
+            set_visible: self
+                .get_address("eam_region_set_visible")
+                .map(|p| p as usize),
+        })
+    }
+
+    /// The language window's layout (see `derive_entry_select`), or `None`
+    /// — the language controller then walks with button presses.
+    pub fn language_window_layout(&self) -> Option<LanguageWindowLayout> {
+        Some(LanguageWindowLayout {
+            state_stack: self.published_value("language_state_stack_offset")?,
+            state_cur: self.published_value("language_state_cur_offset")?,
+            state_count: self.published_value("language_state_count")? as u32,
+            choosing_state: self.published_value("language_choosing_state")? as u32,
+            items: self.published_value("language_items_offset")?,
+            index: self.published_value("language_index_offset")?,
+            switch_fn: self.get_address("lang_select_switch")? as usize,
+        })
+    }
+
+    /// Mode select's layout (see `derive_entry_select`), or `None` — the
+    /// mode-select controller then stays inert.
+    pub fn mode_select_layout(&self) -> Option<ModeSelectLayout> {
+        Some(ModeSelectLayout {
+            state_stack: self.published_value("mode_state_stack_offset")?,
+            state_cur: self.published_value("mode_state_cur_offset")?,
+            state_count: self.published_value("mode_state_count")? as u32,
+            input_state: self.published_value("mode_input_state")? as u32,
+            side_entry: self.published_value("mode_side_entry_offset")?,
+            started: self.published_value("mode_entry_started_offset")?,
+        })
+    }
+
+    /// The payment window's layout (see `derive_payment_window`), or
+    /// `None` — mode select's payment touch then stays inert.
+    pub fn payment_window_layout(&self) -> Option<PaymentWindowLayout> {
+        Some(PaymentWindowLayout {
+            state_stack: self.published_value("payment_state_stack_offset")?,
+            state_cur: self.published_value("payment_state_cur_offset")?,
+            state_count: self.published_value("payment_state_count")? as u32,
+            select_state: self.published_value("payment_select_state")? as u32,
+            receipt_state: self.published_value("payment_receipt_state")? as u32,
+            player: self.published_value("payment_player_offset")?,
+            layer: self.published_value("payment_layer_offset")?,
+            types: self.published_value("payment_types_offset")?,
+            cursor: self.published_value("payment_cursor_offset")?,
+            slot_flag: self.published_value("payment_slot_flag_offset")?,
+            slot_stride: self.published_value("payment_slot_stride")?,
+            move_fn: self
+                .published_value("payment_move_cursor_checked")
+                .and_then(|_| self.get_address("payment_window_move_cursor"))
+                .map(|p| p as usize),
+        })
+    }
+
+    /// The song-select windows' input-side state (touch Step 7), each read
+    /// from the class's own input routine (primary-vtable slot 4) on
+    /// 20260915:
+    ///
+    /// ```text
+    /// DifficultyPanel  CMP byte [RCX+active],0; MOV r,RDX; MOV r,RCX; JNZ; INC dword [RDX+0x24]
+    /// FolderPanel      CMP byte [RCX+ready],0;  MOV r,RDX; MOV r,RCX; JNZ; INC dword [RDX+0x24]
+    ///                  … MOV R8D,2; LEA RDX,["se_select_music_folder_switch"]; MOV R9D,1;
+    ///                    MOV ECX,R8D; CALL play_voice_by_name
+    /// FolderFrame      CALL in_intro_or_outro; TEST AL,AL; JZ; INC dword [r+0x24];
+    ///                  CMP qword [r+confirm],0; JZ          (the confirm callback is set)
+    /// ```
+    ///
+    /// Each value is published alone (fail-closed per value):
+    /// `difficulty_panel_active_offset` (input swallowed for 0.3 s after
+    /// the window opens), `folder_panel_input_ready_offset`,
+    /// `folder_frame_confirm_offset` (the frame's confirmation dialog is
+    /// armed), and `folder_switch_sound_{play,name}` (the string operand
+    /// must read exactly "se_select_music_folder_switch").
+    fn derive_select_panels(&mut self) {
+        const TAG: &str = "select_panels";
+        const WINDOW: usize = 0x100;
+        const ENTRY: &str = "80 B9 ?? ?? ?? ?? 00 48 8B ?? 48 8B ?? 75 ?? FF 42 24";
+        const SWITCH: &str = "41 B8 02 00 00 00 48 8D 15 ?? ?? ?? ?? 41 B9 01 00 00 00 41 8B C8 E8";
+        let base = self.base as usize;
+        let slot4 = |s: &Self, vt_name: &str| -> Option<*const u8> {
+            let vt = s.get_address(vt_name)?;
+            let f = unsafe { (vt.add(4 * 8) as *const *const u8).read_unaligned() };
+            s.module_slice(f, WINDOW).map(|_| f)
+        };
+        let once = |f: *const u8, pattern: &str| -> Result<*const u8, usize> {
+            let hits = scan_pattern_all(f, WINDOW, pattern);
+            match hits.as_slice() {
+                [h] => Ok(h.address),
+                _ => Err(hits.len()),
+            }
+        };
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+
+        // The entry gate byte of DifficultyPanel / FolderPanel.
+        for (vt_name, value, class) in [
+            (
+                "ui_vt_difficulty_panel",
+                "difficulty_panel_active_offset",
+                "DifficultyPanel",
+            ),
+            (
+                "ui_vt_folder_panel",
+                "folder_panel_input_ready_offset",
+                "FolderPanel",
+            ),
+        ] {
+            let Some(f) = slot4(self, vt_name) else {
+                log_warn!("  [-] {} -- {} slot 4 unresolved", value, class);
+                continue;
+            };
+            match once(f, ENTRY) {
+                // The gate is the routine's first test (within its prologue).
+                Ok(hit) if (hit as usize) - (f as usize) < 0x20 => {
+                    let off = rd32(unsafe { hit.add(2) });
+                    if (0xC0..0x1000).contains(&off) {
+                        self.publish_value(value, off);
+                    } else {
+                        log_warn!("  [-] {} -- offset 0x{:X} out of shape", value, off);
+                    }
+                }
+                Ok(_) => log_warn!("  [-] {} -- entry gate not in the prologue", value),
+                Err(n) => log_warn!("  [-] {} -- entry gate found {} times", value, n),
+            }
+        }
+
+        // FolderFrame's "confirm callback set" test: the first test after
+        // the intro/outro check's `INC dword [r+0x24]` (that check is a
+        // call on 20260721+ and inlined before), `CMP qword [r+disp32],0`
+        // (SIB form for an R12/RSP base), then `JZ`.
+        const CONFIRM: &str = "folder_frame_confirm_offset";
+        const FRAME_WINDOW: usize = 0x200;
+        let frame_tests = |code: &[u8]| -> Vec<usize> {
+            let mut out = Vec::new();
+            for i in 0..code.len().saturating_sub(16) {
+                let Some(w) = code.get(i..i + 16) else {
+                    break;
+                };
+                // INC dword [r+disp8] with disp8 = 0x24 (FF /0, mod 01).
+                if w[0] != 0xFF || w[1] & 0xF8 != 0x40 || w[2] != 0x24 {
+                    continue;
+                }
+                // CMP r/m64, imm8 (REX.W 83 /7, mod 10).
+                if w[3] & 0xFE != 0x48 || w[4] != 0x83 || w[5] & 0xF8 != 0xB8 {
+                    continue;
+                }
+                let (disp_at, sib) = if w[5] & 7 == 4 {
+                    (7, w[6] == 0x24)
+                } else {
+                    (6, true)
+                };
+                let off = u32::from_le_bytes([
+                    w[disp_at],
+                    w[disp_at + 1],
+                    w[disp_at + 2],
+                    w[disp_at + 3],
+                ]) as usize;
+                let imm = w[disp_at + 4];
+                let jz =
+                    w[disp_at + 5] == 0x74 || (w[disp_at + 5] == 0x0F && w[disp_at + 6] == 0x84);
+                if sib && imm == 0 && jz {
+                    out.push(off);
+                }
+            }
+            out
+        };
+        match slot4(self, "ui_vt_folder_frame")
+            .and_then(|f| self.module_slice(f, FRAME_WINDOW))
+            .map(frame_tests)
+        {
+            Some(v) => match v.as_slice() {
+                [off] if (0xC0..0x1000).contains(off) && off % 8 == 0 => {
+                    self.publish_value(CONFIRM, *off)
+                }
+                [off] => log_warn!("  [-] {} -- offset 0x{:X} out of shape", CONFIRM, off),
+                _ => log_warn!("  [-] {} -- test found {} times", CONFIRM, v.len()),
+            },
+            None => log_warn!("  [-] {} -- FolderFrame slot 4 unresolved", CONFIRM),
+        }
+
+        // FolderPanel's switch sound.
+        const SOUND: &str = "folder_switch_sound";
+        let Some(f) = slot4(self, "ui_vt_folder_panel") else {
+            return log_warn!("  [-] {} -- FolderPanel slot 4 unresolved", SOUND);
+        };
+        let hit = match once(f, SWITCH) {
+            Ok(h) => h,
+            Err(n) => return log_warn!("  [-] {} -- call shape found {} times", SOUND, n),
+        };
+        let (name, play) = unsafe {
+            (
+                decode_rip_relative(hit.add(9)),
+                decode_call_rel32(hit.add(22)),
+            )
+        };
+        const WANT: &[u8] = b"se_select_music_folder_switch";
+        let name_ok = self
+            .module_slice(name, WANT.len() + 1)
+            .is_some_and(|b| b[..WANT.len()] == *WANT && b[WANT.len()] == 0);
+        if !name_ok || self.module_slice(play, 8).is_none() {
+            return log_warn!(
+                "  [-] {} -- operands are not the switch sound's; refusing",
+                SOUND
+            );
+        }
+        if let Some(music) = self.get_address("music_move_sound_play") {
+            if music != play {
+                log_warn!(
+                    "  [~] {} -- play routine +0x{:X} differs from the wheel's +0x{:X}",
+                    SOUND,
+                    play as usize - base,
+                    music as usize - base
+                );
+            }
+        }
+        for (n, p) in [
+            ("folder_switch_sound_play", play),
+            ("folder_switch_sound_name", name),
+        ] {
+            self.resolved.insert(n.into(), p);
+            log_info!(
+                "  [+] {} (derived, FolderPanel::handleInput) @ +0x{:X}",
+                n,
+                p as usize - base
+            );
+        }
+    }
+
+    /// DifficultyPanel's `is_active` byte (input swallowed while clear).
+    pub fn difficulty_panel_active_offset(&self) -> Option<usize> {
+        self.published_value("difficulty_panel_active_offset")
+    }
+
+    /// FolderPanel's input-ready byte.
+    pub fn folder_panel_input_ready_offset(&self) -> Option<usize> {
+        self.published_value("folder_panel_input_ready_offset")
+    }
+
+    /// FolderFrame's confirm-callback qword (non-zero = dialog armed).
+    pub fn folder_frame_confirm_offset(&self) -> Option<usize> {
+        self.published_value("folder_frame_confirm_offset")
+    }
+
+    /// `(play_voice_by_name, "se_select_music_folder_switch")` as
+    /// FolderPanel plays its switch sound.
+    pub fn folder_switch_sound_sites(&self) -> Option<(usize, usize)> {
+        Some((
+            self.get_address("folder_switch_sound_play")? as usize,
+            self.get_address("folder_switch_sound_name")? as usize,
+        ))
+    }
+
+    /// The song-select wheel's input-side anchors, read from
+    /// `MusicPanel::handleInput` (MusicPanel primary-vtable slot 4; touch
+    /// design §5.4, research B §2.3). The body is instruction-identical on
+    /// 20250805 … 20261124:
+    ///
+    /// ```text
+    /// MOV RDI,RDX; MOV R12,RCX; CMP byte [RCX+ready],0; JNZ; INC dword [RDX+0x24]
+    /// …  MOV RCX,[R12+grid]; MOV EBX,[RCX+cur_index]; MOV RAX,[RCX]; MOV RDX,RDI; CALL [RAX+0x20]
+    /// …  LEA RDX,[RSP+d8]; MOV RCX,[rip+manager]; CALL lock_current_item; NOP
+    /// …  LEA R8D,[R14+0x14]; LEA RDX,[rip+"se_select_music_move"]   (fallback string)
+    /// …  LEA R8D,[R14+4];    LEA RDX,[rip+"move"]                   (key string)
+    /// …  LEA R9; LEA R8; LEA RDX; MOV RCX,[RSP+d8]; CALL lookup_string; NOP;
+    ///    CMP qword [RBP+d8],0x10; JB; MOV RCX,[RBP+d8]; CALL free
+    /// …  MOV R9D,1; MOV R8D,2; MOV RDX,R13; MOV ECX,R8D; CALL play_voice_by_name
+    /// ```
+    ///
+    /// Two independent groups, each all-or-nothing:
+    /// * `music_panel_input_ready_offset` (the 1 s relayout busy flag) and
+    ///   `music_panel_grid_offset` (the wheel GridPanel field; its
+    ///   `cur_index` read must equal `grid_cur_index_offset`);
+    /// * the move-sound routine `music_move_sound_{manager,lock_item,lookup,
+    ///   free,play}` — published only when both string operands read
+    ///   exactly "move" / "se_select_music_move" and every call is in order.
+    fn derive_music_panel_input(&mut self) {
+        const TAG: &str = "music_panel_input";
+        const WINDOW: usize = 0x320;
+        const ENTRY: &str = "48 8B FA 4C 8B E1 80 B9 ?? ?? ?? ?? 00 75 ?? FF 42 24";
+        const GRID: &str = "49 8B 8C 24 ?? ?? ?? ?? 8B 99 ?? ?? ?? ?? 48 8B 01 48 8B D7 FF 50 20";
+        const LOCK: &str = "48 8D 54 24 ?? 48 8B 0D ?? ?? ?? ?? E8 ?? ?? ?? ?? 90";
+        const FALLBACK: &str = "45 8D 46 14 48 8D 15 ?? ?? ?? ??";
+        const KEY: &str = "45 8D 46 04 48 8D 15 ?? ?? ?? ??";
+        const LOOKUP: &str = "4C 8D 4D ?? 4C 8D 45 ?? 48 8D 55 ?? 48 8B 4C 24 ?? E8 ?? ?? ?? ?? 90 48 83 7D ?? 10 72 ?? 48 8B 4D ?? E8";
+        const PLAY: &str = "41 B9 01 00 00 00 41 B8 02 00 00 00 49 8B D5 41 8B C8 E8";
+        let Some(vt) = self.get_address("ui_vt_music_panel") else {
+            return log_warn!("  [-] {} -- MusicPanel primary vtable unresolved", TAG);
+        };
+        let base = self.base as usize;
+        let handle_input = unsafe { (vt.add(4 * 8) as *const *const u8).read_unaligned() };
+        if self.module_slice(handle_input, WINDOW).is_none() {
+            return log_warn!("  [-] {} -- MusicPanel slot 4 outside the module", TAG);
+        }
+        let find = |pattern: &str| -> Result<*const u8, usize> {
+            let hits = scan_pattern_all(handle_input, WINDOW, pattern);
+            match hits.as_slice() {
+                [h] => Ok(h.address),
+                _ => Err(hits.len()),
+            }
+        };
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+
+        // Group 1: busy flag + grid field.
+        match (find(ENTRY), find(GRID)) {
+            (Ok(entry), Ok(grid)) if entry < grid => {
+                let ready = rd32(unsafe { entry.add(8) });
+                let grid_off = rd32(unsafe { grid.add(4) });
+                let cur = rd32(unsafe { grid.add(10) });
+                if self.grid_cur_index_offset() != Some(cur) {
+                    log_warn!(
+                        "  [-] {} -- grid cur_index read 0x{:X} disagrees with grid_cur_index_offset; refusing",
+                        TAG,
+                        cur
+                    );
+                } else if ready < 0xC0
+                    || ready >= 0x1000
+                    || grid_off < 0xC0
+                    || grid_off >= 0x1000
+                    || grid_off % 8 != 0
+                {
+                    log_warn!(
+                        "  [-] {} -- offsets out of shape (ready 0x{:X}, grid 0x{:X})",
+                        TAG,
+                        ready,
+                        grid_off
+                    );
+                } else {
+                    self.resolved
+                        .insert("music_panel_handle_input".into(), handle_input);
+                    log_info!(
+                        "  [+] music_panel_handle_input (MusicPanel vtable[4]) @ +0x{:X}",
+                        handle_input as usize - base
+                    );
+                    self.publish_value("music_panel_input_ready_offset", ready);
+                    self.publish_value("music_panel_grid_offset", grid_off);
+                }
+            }
+            (e, g) => log_warn!(
+                "  [-] {} -- entry/grid shapes not found once in order (entry {:?}, grid {:?})",
+                TAG,
+                e.err(),
+                g.err()
+            ),
+        }
+
+        // Group 2: the move-sound routine.
+        const SOUND: &str = "music_move_sound";
+        let (lock, fallback, key, lookup, play) =
+            match (find(LOCK), find(FALLBACK), find(KEY), find(LOOKUP), find(PLAY)) {
+                (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e)) if a < b && b < c && c < d && d < e => {
+                    (a, b, c, d, e)
+                }
+                (a, b, c, d, e) => {
+                    return log_warn!(
+                        "  [-] {} -- call shapes not found once in order (lock {:?}, fallback {:?}, key {:?}, lookup {:?}, play {:?})",
+                        SOUND,
+                        a.err(),
+                        b.err(),
+                        c.err(),
+                        d.err(),
+                        e.err()
+                    )
+                }
+            };
+        let (manager, lock_fn, fallback_str, key_str, lookup_fn, free_fn, play_fn) = unsafe {
+            (
+                decode_rip_relative(lock.add(8)),
+                decode_call_rel32(lock.add(12)),
+                decode_rip_relative(fallback.add(7)),
+                decode_rip_relative(key.add(7)),
+                decode_call_rel32(lookup.add(17)),
+                decode_call_rel32(lookup.add(34)),
+                decode_call_rel32(play.add(18)),
+            )
+        };
+        let text_is = |p: *const u8, want: &[u8]| {
+            self.module_slice(p, want.len() + 1)
+                .is_some_and(|b| b[..want.len()] == *want && b[want.len()] == 0)
+        };
+        if !text_is(fallback_str, b"se_select_music_move") || !text_is(key_str, b"move") {
+            return log_warn!(
+                "  [-] {} -- string operands are not \"se_select_music_move\" / \"move\"; refusing",
+                SOUND
+            );
+        }
+        let all_in = [manager, lock_fn, lookup_fn, free_fn, play_fn]
+            .iter()
+            .all(|p| self.module_slice(*p, 8).is_some());
+        if !all_in {
+            return log_warn!(
+                "  [-] {} -- a derived target lies outside the module",
+                SOUND
+            );
+        }
+        if let Some(model) = self.get_address("selectmusic_model") {
+            if model != manager {
+                log_warn!(
+                    "  [~] {} -- manager global +0x{:X} differs from selectmusic_model +0x{:X}",
+                    SOUND,
+                    manager as usize - base,
+                    model as usize - base
+                );
+            }
+        }
+        for (name, p) in [
+            ("music_move_sound_manager", manager),
+            ("music_move_sound_lock_item", lock_fn),
+            ("music_move_sound_lookup", lookup_fn),
+            ("music_move_sound_free", free_fn),
+            ("music_move_sound_play", play_fn),
+        ] {
+            self.resolved.insert(name.into(), p);
+            log_info!(
+                "  [+] {} (derived, MusicPanel::handleInput) @ +0x{:X}",
+                name,
+                p as usize - base
+            );
+        }
+    }
+
+    /// MusicPanel's `input_ready` byte (false for 1 s after every relayout).
+    pub fn music_panel_input_ready_offset(&self) -> Option<usize> {
+        self.published_value("music_panel_input_ready_offset")
+    }
+
+    /// MusicPanel's wheel `GridPanel*` field.
+    pub fn music_panel_grid_offset(&self) -> Option<usize> {
+        self.published_value("music_panel_grid_offset")
+    }
+
+    /// The routine MusicPanel plays its "move" sound with (see
+    /// `derive_music_panel_input`), or `None`.
+    pub fn music_move_sound_sites(&self) -> Option<MusicMoveSoundSites> {
+        Some(MusicMoveSoundSites {
+            manager_global: self.get_address("music_move_sound_manager")? as usize,
+            lock_current_item: self.get_address("music_move_sound_lock_item")? as usize,
+            lookup_string: self.get_address("music_move_sound_lookup")? as usize,
+            free: self.get_address("music_move_sound_free")? as usize,
+            play_voice_by_name: self.get_address("music_move_sound_play")? as usize,
+        })
+    }
+
+    /// `component_name_offset` — the Component's `std::string` name (MSVC:
+    /// 16-byte buffer/pointer, size +0x10, capacity +0x18). Read from the
+    /// destructor (Component primary-vtable slot 1 = scalar deleting dtor,
+    /// whose first direct call at +15 is the dtor), which frees and resets
+    /// the string: `CMP qword [RBX+cap],0x10; JB; MOV RCX,[RBX+buf]; CALL
+    /// free; MOV qword [RBX+cap],0xF; MOV [RBX+size],RDI`. Optional (the tap
+    /// logger prints names with it); nothing else depends on it.
+    fn derive_component_name_offset(&mut self) {
+        const NAME: &str = "component_name_offset";
+        const SHAPE: &str =
+            "48 83 7B ?? 10 72 ?? 48 8B 4B ?? E8 ?? ?? ?? ?? 48 C7 43 ?? 0F 00 00 00 48 89 7B";
+        let Some(vt) = self.get_address("ui_vt_component") else {
+            return log_warn!("  [-] {} -- Component vtable unresolved", NAME);
+        };
+        let deleting = unsafe { (vt.add(8) as *const *const u8).read_unaligned() };
+        let Some(head) = self.module_slice(deleting, 20) else {
+            return log_warn!("  [-] {} -- vtable slot 1 outside the module", NAME);
+        };
+        if head[15] != 0xE8 || head[10..15] != [0x8B, 0xDA, 0x48, 0x8B, 0xF9] {
+            return log_warn!("  [-] {} -- deleting-dtor shape mismatch", NAME);
+        }
+        let dtor = unsafe { decode_call_rel32(deleting.add(15)) };
+        if self.module_slice(dtor, 0x100).is_none() {
+            return log_warn!("  [-] {} -- dtor outside the module", NAME);
+        }
+        self.resolved.insert("component_dtor".into(), dtor);
+        log_info!(
+            "  [+] component_dtor (Component vtable[1] first call) @ +0x{:X}",
+            dtor as usize - self.base as usize
+        );
+        let hits = scan_pattern_all(dtor, 0x100, SHAPE);
+        let [hit] = hits.as_slice() else {
+            return log_warn!("  [-] {} -- string reset found {} times", NAME, hits.len());
+        };
+        let Some(b) = self.module_slice(hit.address, 28) else {
+            return;
+        };
+        let (cap, buf, cap2, size) = (
+            b[3] as usize,
+            b[10] as usize,
+            b[19] as usize,
+            b[27] as usize,
+        );
+        if cap == cap2 && cap == buf + 0x18 && size == buf + 0x10 && buf + 0x20 <= 0xC0 {
+            self.publish_value(NAME, buf);
+        } else {
+            log_warn!(
+                "  [-] {} -- string fields inconsistent (buf 0x{:X}, size 0x{:X}, cap 0x{:X}/0x{:X})",
+                NAME,
+                buf,
+                size,
+                cap,
+                cap2
+            );
+        }
+    }
+
+    /// The Component name `std::string` offset (see
+    /// `derive_component_name_offset`).
+    pub fn component_name_offset(&self) -> Option<usize> {
+        self.published_value("component_name_offset")
+    }
+
+    /// `len` module bytes at `p`, or `None` when the range leaves the module.
+    fn module_slice(&self, p: *const u8, len: usize) -> Option<&[u8]> {
+        let off = (p as usize).checked_sub(self.base as usize)?;
+        (off.checked_add(len)? <= self.size).then(|| unsafe { std::slice::from_raw_parts(p, len) })
+    }
+
+    fn derive_component_layout(&mut self) {
+        const TAG: &str = "component_layout";
+        let mut unique = true;
+        for name in [
+            "component_world_pos",
+            "component_in_view",
+            "component_update_visibility",
+        ] {
+            let n = self.get_all_matches(name).len();
+            if n != 1 {
+                log_warn!("  [-] {} -- {} matched {} times (need 1)", TAG, name, n);
+                unique = false;
+            }
+        }
+        if !unique {
+            return;
+        }
+        let (Some(wp), Some(iv), Some(uv)) = (
+            self.get_address("component_world_pos"),
+            self.get_address("component_in_view"),
+            self.get_address("component_update_visibility"),
+        ) else {
+            return;
+        };
+        let rd32 =
+            |b: &[u8], o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]) as usize;
+
+        // world_pos: MOV RAX,[RCX+x] @+6, [RCX+y] @+19, [RCX+z] @+30, MOV RCX,[RCX+parent] @+37.
+        let Some(w) = self.module_slice(wp, 0x30) else {
+            return log_warn!("  [-] {} -- world_pos window outside the module", TAG);
+        };
+        let shapes_ok = w[6..9] == [0x48, 0x8B, 0x81]
+            && w[19..22] == [0x48, 0x8B, 0x81]
+            && w[30..33] == [0x48, 0x8B, 0x81]
+            && w[37..40] == [0x48, 0x8B, 0x49];
+        let (px, py, pz, parent) = (rd32(w, 9), rd32(w, 22), rd32(w, 33), w[40] as usize);
+        if !shapes_ok || py != px + 8 || pz != px + 16 {
+            return log_warn!("  [-] {} -- world_pos operand shape mismatch", TAG);
+        }
+
+        // in_view: x at +10 (`MOV RAX,[RCX+x]` at +7); size = the two
+        // `ADDSD xmm,[R8+disp32]` (F2 REX.B 0F 58 /mod=10,rm=000) before the
+        // `RET; INT3` end (a lone C3 also occurs inside `MOVAPD xmm8,xmm3`).
+        let Some(v) = self.module_slice(iv, 0x120) else {
+            return log_warn!("  [-] {} -- in_view window outside the module", TAG);
+        };
+        let ret = v
+            .windows(2)
+            .position(|p| p == [0xC3, 0xCC])
+            .unwrap_or(v.len());
+        let mut adds: Vec<usize> = Vec::new();
+        for i in 0..ret.saturating_sub(8) {
+            let rex = v[i + 1];
+            let modrm = v[i + 4];
+            if v[i] == 0xF2
+                && (0x41..=0x4F).contains(&rex)
+                && rex & 1 == 1
+                && v[i + 2] == 0x0F
+                && v[i + 3] == 0x58
+                && modrm & 0xC0 == 0x80
+                && modrm & 0x07 == 0
+            {
+                adds.push(rd32(v, i + 5));
+            }
+        }
+        adds.sort_unstable();
+        let sz = match adds.as_slice() {
+            [w0, h0] if *h0 == *w0 + 8 => *w0,
+            _ => {
+                return log_warn!(
+                    "  [-] {} -- in_view size operands not found as a pair ({:?})",
+                    TAG,
+                    adds
+                )
+            }
+        };
+        if v[7..10] != [0x48, 0x8B, 0x81] || rd32(v, 10) != px {
+            return log_warn!(
+                "  [-] {} -- in_view x operand disagrees with world_pos",
+                TAG
+            );
+        }
+
+        // update_visibility (scanned to its `RET; INT3` end): parent disp8 at
+        // +37; enable = every `CMP byte [RBX+d32],0`; visible = the `CMP` /
+        // `MOV [RBX+d32],DIL` pair; children =
+        // `MOV RAX,[RBX+end]; XOR ESI,ESI; SUB RAX,[RBX+begin]; SAR RAX,3`.
+        let Some(u) = self.module_slice(uv, 0x140) else {
+            return log_warn!(
+                "  [-] {} -- update_visibility window outside the module",
+                TAG
+            );
+        };
+        let u = &u[..u
+            .windows(2)
+            .position(|p| p == [0xC3, 0xCC])
+            .unwrap_or(u.len())];
+        if u[34..37] != [0x48, 0x8B, 0x49] || u[37] as usize != parent {
+            return log_warn!(
+                "  [-] {} -- update_visibility parent disagrees with world_pos",
+                TAG
+            );
+        }
+        let mut enables: Vec<usize> = Vec::new();
+        let mut visibles: Vec<usize> = Vec::new();
+        let mut kids: Vec<(usize, usize)> = Vec::new();
+        for i in 0..u.len().saturating_sub(14) {
+            if u[i] == 0x80 && u[i + 1] == 0xBB && u[i + 6] == 0x00 {
+                enables.push(rd32(u, i + 2));
+            }
+            // `CMP [RBX+d32],DIL` (the compare) and `MOV [RBX+d32],DIL` (the store).
+            if u[i] == 0x40 && (u[i + 1] == 0x38 || u[i + 1] == 0x88) && u[i + 2] == 0xBB {
+                visibles.push(rd32(u, i + 3));
+            }
+            if u[i..i + 3] == [0x48, 0x8B, 0x43]
+                && u[i + 4..i + 9] == [0x33, 0xF6, 0x48, 0x2B, 0x43]
+                && u[i + 10..i + 14] == [0x48, 0xC1, 0xF8, 0x03]
+            {
+                kids.push((u[i + 9] as usize, u[i + 3] as usize));
+            }
+        }
+        enables.dedup();
+        let enable = match enables.as_slice() {
+            [e] => *e,
+            _ => return log_warn!("  [-] {} -- enable flag operands {:?}", TAG, enables),
+        };
+        let visible = match visibles.as_slice() {
+            [v, store] if *v == enable + 1 && store == v => *v,
+            _ => return log_warn!("  [-] {} -- visible flag operands {:?}", TAG, visibles),
+        };
+        let children = match kids.as_slice() {
+            [(b, e)] if *e == *b + 8 => *b,
+            _ => return log_warn!("  [-] {} -- children vector operands {:?}", TAG, kids),
+        };
+        // Plausibility: every field inside the 0xC0-byte Component base.
+        if [parent, children + 8, px + 16, sz + 8, enable, visible]
+            .iter()
+            .any(|&o| o >= 0xC0)
+        {
+            return log_warn!("  [-] {} -- an offset lies outside the Component base", TAG);
+        }
+        self.publish_value("component_parent_offset", parent);
+        self.publish_value("component_children_offset", children);
+        self.publish_value("component_pos_offset", px);
+        self.publish_value("component_size_offset", sz);
+        self.publish_value("component_enable_offset", enable);
+        self.publish_value("component_visible_offset", visible);
+    }
+
+    /// The `sequence::Component` field offsets, or `None` when any piece of
+    /// `derive_component_layout` missed.
+    pub fn component_layout(&self) -> Option<ComponentLayout> {
+        Some(ComponentLayout {
+            parent: self.published_value("component_parent_offset")?,
+            children: self.published_value("component_children_offset")?,
+            pos: self.published_value("component_pos_offset")?,
+            size: self.published_value("component_size_offset")?,
+            enable: self.published_value("component_enable_offset")?,
+            visible: self.published_value("component_visible_offset")?,
+        })
+    }
+
+    fn derive_ui_class_vtables(&mut self) {
+        let base = self.base as usize;
+        let size = self.size;
+        let names: Vec<(&str, &str)> = UI_CLASS_VTABLES
+            .iter()
+            .map(|(store, rtti)| (*rtti, *store))
+            .collect();
+        let found = self.find_primary_vtables_by_rtti(&names);
+        for ((store, _), vt) in UI_CLASS_VTABLES.iter().zip(found) {
+            let Some(vt) = vt else { continue };
+            let off = vt as usize - base;
+            // Corroborate: slots 0..8 are in-module function pointers.
+            let slots_ok = off + 8 * 8 <= size
+                && (0..8).all(|s| {
+                    let p = unsafe { (vt.add(s * 8) as *const usize).read_unaligned() };
+                    p >= base && p < base + size
+                });
+            if !slots_ok {
+                log_warn!("  [-] {} -- vtable slots not in-module; refusing", store);
+                continue;
+            }
+            self.resolved.insert((*store).into(), vt);
+            log_info!("  [+] {} (RTTI primary) @ +0x{:X}", store, off);
+        }
+    }
+
+    fn derive_grid_selection(&mut self) {
+        const TAG: &str = "grid_find_nearest_valid";
+        /// `CALL is_child_selectable; TEST AL,AL; JNZ; MOV EDX,[RBX+cur];
+        /// MOV RCX,RBX; CALL find_nearest_valid`.
+        const SHAPE: &str = "E8 ?? ?? ?? ?? 84 C0 75 ?? 8B 93 ?? ?? ?? ?? 48 8B CB E8";
+        const ONUPDATE_WINDOW: usize = 0x200;
+        const ENTRY_WINDOW: usize = 0x30;
+        let Some(vt) = self.get_address("ui_vt_grid_panel") else {
+            return log_warn!("  [-] {} -- GridPanel primary vtable unresolved", TAG);
+        };
+        let base = self.base as usize;
+        let size = self.size;
+        let in_module = |p: usize, len: usize| p >= base && p + len <= base + size;
+        let on_update = unsafe { (vt.add(7 * 8) as *const *const u8).read_unaligned() };
+        if !in_module(on_update as usize, ONUPDATE_WINDOW) {
+            return log_warn!("  [-] {} -- GridPanel slot 7 outside the module", TAG);
+        }
+        let hits = scan_pattern_all(on_update, ONUPDATE_WINDOW, SHAPE);
+        let [hit] = hits.as_slice() else {
+            return log_warn!(
+                "  [-] {} -- selection call shape found {} times in GridPanel::onUpdate (need 1)",
+                TAG,
+                hits.len()
+            );
+        };
+        let (cur_read, target) = unsafe {
+            (
+                (hit.address.add(11) as *const u32).read_unaligned() as usize,
+                decode_call_rel32(hit.address.add(18)),
+            )
+        };
+        if !in_module(target as usize, ENTRY_WINDOW) {
+            return log_warn!("  [-] {} -- call target outside the module", TAG);
+        }
+        let entry = unsafe { std::slice::from_raw_parts(target, ENTRY_WINDOW) };
+        let stores: Vec<usize> = (0..ENTRY_WINDOW - 6)
+            .filter(|&i| entry[i] == 0x89 && entry[i + 1] == 0x91)
+            .map(|i| {
+                u32::from_le_bytes([entry[i + 2], entry[i + 3], entry[i + 4], entry[i + 5]])
+                    as usize
+            })
+            .collect();
+        match stores.as_slice() {
+            [cur] if *cur == cur_read && *cur % 4 == 0 && *cur < 0x1000 => {
+                self.resolved.insert("grid_on_update".into(), on_update);
+                log_info!(
+                    "  [+] grid_on_update (GridPanel vtable[7]) @ +0x{:X}",
+                    on_update as usize - base
+                );
+                self.resolved.insert(TAG.into(), target);
+                log_info!(
+                    "  [+] {} (derived, onUpdate call) @ +0x{:X}",
+                    TAG,
+                    target as usize - base
+                );
+                self.publish_value("grid_cur_index_offset", *cur);
+            }
+            _ => log_warn!(
+                "  [-] {} -- entry store {:?} disagrees with onUpdate's index read 0x{:X}; refusing",
+                TAG,
+                stores,
+                cur_read
+            ),
+        }
+    }
+
+    /// `GridPanel::cur_index` byte offset (see `derive_grid_selection`).
+    pub fn grid_cur_index_offset(&self) -> Option<usize> {
+        self.published_value("grid_cur_index_offset")
+    }
+
+    /// The GridPanel scroll-follow fields (touch Step 14, pixel-follow
+    /// drag), read from `follow_target_offset` — the first call of
+    /// `GridPanel::onUpdate` (`MOVZX EDX, byte [RCX+dirty]; CALL`) — on
+    /// 20260915:
+    ///
+    /// ```text
+    /// CMP byte [RBX+follow],0            ; follow the current item
+    /// MOV RSI,[RBX+target+8]  …  MOV RDI,[RBX+target]
+    /// CALL list_current; MOV RDX,[RBX+axis]; LEA R8,[RSP+..]
+    /// MOVSD XMM0,[RBX+rate] … SUBSD XMM2,[RBX+off] … SUBSD XMM1,[RBX+off+8]
+    /// MULSD XMM2,XMM0; ADDSD XMM2,[RBX+off]; MULSD XMM1,XMM0; ADDSD XMM1,[RBX+off+8]
+    /// MOVSD [RBX+off],XMM2; MOVSD [RBX+off+8],XMM1
+    /// ```
+    ///
+    /// Byte-identical on every supported build (rel32 aside). Each read is
+    /// opcode-checked and must occur exactly once; every `off` operand of
+    /// the easing must agree; the order `target < follow < rate < axis <
+    /// offset < cur_index` is checked. All-or-nothing: `grid_follow_*`.
+    fn derive_grid_follow(&mut self) {
+        const TAG: &str = "grid_follow";
+        const CALL: &str = "0F B6 91 ?? ?? ?? ?? E8";
+        const WINDOW: usize = 0x180;
+        const FOLLOW: &str = "80 BB ?? ?? ?? ?? 00";
+        const TARGET_X: &str = "48 8B BB ?? ?? ?? ??";
+        const TARGET_Y: &str = "48 8B B3 ?? ?? ?? ??";
+        const AXIS: &str = "48 8B 93 ?? ?? ?? ?? 4C 8D 44 24";
+        // rate +4, off.x +45 / +69 / +89, off.y +57 / +81 (all inside the pattern).
+        const EASE: &str = "F2 0F 10 83 ?? ?? ?? ?? F2 44 0F 10 44 24 ?? 48 8B 6C 24 ?? \
+             48 8B 74 24 ?? 48 8B 7C 24 ?? F2 0F 10 5C 24 ?? 66 41 0F 28 D0 \
+             F2 0F 5C 93 ?? ?? ?? ?? 66 0F 28 CB F2 0F 5C 8B ?? ?? ?? ?? \
+             F2 0F 59 D0 F2 0F 58 93 ?? ?? ?? ?? F2 0F 59 C8 F2 0F 58 8B ?? ?? ?? ?? \
+             F2 0F 11 93 ?? ?? ?? ?? F2 0F 11 8B";
+        let Some(on_update) = self.get_address("grid_on_update") else {
+            return log_warn!("  [-] {} -- grid_on_update unresolved", TAG);
+        };
+        let call = scan_pattern_all(on_update, 0x40, CALL);
+        let [call] = call.as_slice() else {
+            return log_warn!("  [-] {} -- onUpdate's first call not found once", TAG);
+        };
+        let f = unsafe { decode_call_rel32(call.address.add(7)) };
+        if self.module_slice(f, WINDOW).is_none() {
+            return log_warn!("  [-] {} -- follow_target_offset outside the module", TAG);
+        }
+        let rd32 = |p: *const u8| unsafe { (p as *const u32).read_unaligned() as usize };
+        let once = |pattern: &str, disp_at: usize| -> Option<usize> {
+            let hits = scan_pattern_all(f, WINDOW, pattern);
+            match hits.as_slice() {
+                [h] => Some(rd32(unsafe { h.address.add(disp_at) })),
+                _ => {
+                    log_warn!(
+                        "  [-] {} -- shape `{}` found {} times (need 1)",
+                        TAG,
+                        pattern,
+                        hits.len()
+                    );
+                    None
+                }
+            }
+        };
+        let (Some(follow), Some(tx), Some(ty), Some(axis)) = (
+            once(FOLLOW, 2),
+            once(TARGET_X, 3),
+            once(TARGET_Y, 3),
+            once(AXIS, 3),
+        ) else {
+            return;
+        };
+        let ease = scan_pattern_all(f, WINDOW, EASE);
+        let [ease] = ease.as_slice() else {
+            return log_warn!(
+                "  [-] {} -- easing shape found {} times (need 1)",
+                TAG,
+                ease.len()
+            );
+        };
+        let at = |n: usize| rd32(unsafe { ease.address.add(n) });
+        let rate = at(4);
+        let (ox, oy) = (at(45), at(57));
+        let consistent = [at(69), at(89)].iter().all(|&v| v == ox) && at(81) == oy;
+        let cur = self.grid_cur_index_offset().unwrap_or(usize::MAX);
+        let aligned = [tx, rate, axis, ox].iter().all(|v| v % 8 == 0);
+        let ordered = tx < follow && follow < rate && rate < axis && axis < ox && ox < cur;
+        if !consistent || ty != tx + 8 || oy != ox + 8 || !aligned || !ordered || ox >= 0x1000 {
+            return log_warn!(
+                "  [-] {} -- fields disagree (target 0x{:X}/0x{:X}, follow 0x{:X}, rate 0x{:X}, axis 0x{:X}, offset 0x{:X}/0x{:X}, ease consistent {}); refusing",
+                TAG,
+                tx,
+                ty,
+                follow,
+                rate,
+                axis,
+                ox,
+                oy,
+                consistent
+            );
+        }
+        self.resolved
+            .insert("grid_follow_target_offset_fn".into(), f);
+        log_info!(
+            "  [+] grid_follow_target_offset_fn (onUpdate's first call) @ +0x{:X}",
+            f as usize - self.base as usize
+        );
+        self.publish_value("grid_follow_flag_offset", follow);
+        self.publish_value("grid_follow_target_offset", tx);
+        self.publish_value("grid_follow_rate_offset", rate);
+        self.publish_value("grid_follow_axis_offset", axis);
+        self.publish_value("grid_follow_scroll_offset", ox);
+    }
+
+    /// The GridPanel scroll-follow layout (see `derive_grid_follow`), or
+    /// `None` — pixel-follow drag then falls back to stepped motion.
+    pub fn grid_follow_layout(&self) -> Option<GridFollowLayout> {
+        Some(GridFollowLayout {
+            follow: self.published_value("grid_follow_flag_offset")?,
+            target: self.published_value("grid_follow_target_offset")?,
+            rate: self.published_value("grid_follow_rate_offset")?,
+            axis: self.published_value("grid_follow_axis_offset")?,
+            offset: self.published_value("grid_follow_scroll_offset")?,
+        })
+    }
+
     /// Derive the BM2D package registry global and name-lookup helper from
     /// the `bm2d_data_is_ready` anchor (see the signature's comment). The
     /// anchor's body is exactly:
@@ -11067,6 +14146,7 @@ impl SignatureStore {
             "metadata_insert",
             "selectmusic_view_ctor",
             "judge_effect_push",
+            "result_windows_pad_input",
         ];
 
         let targets: Vec<*const u8> = XREF_TARGETS
@@ -14225,80 +17305,144 @@ impl SignatureStore {
         None
     }
 
-    /// Generic RTTI vtable finder for MSVC C++ classes.
+    /// Generic RTTI vtable finder for MSVC C++ classes: the class's PRIMARY
+    /// vtable (see [`Self::find_primary_vtables_by_rtti`]).
     pub fn find_vtable_by_rtti(&self, rtti_name: &str, label: &str) -> Option<*const u8> {
-        let name_pattern: String = rtti_name
-            .bytes()
-            .map(|b| format!("{:02X}", b))
-            .collect::<Vec<_>>()
-            .join(" ")
-            + " 00";
+        self.find_primary_vtables_by_rtti(&[(rtti_name, label)])
+            .into_iter()
+            .next()
+            .flatten()
+    }
 
-        let name_matches = scan_pattern_all(self.base, self.size, &name_pattern);
-        if name_matches.is_empty() {
-            log_warn!("  [-] {} -- RTTI string \"{}\" not found", label, rtti_name);
-            return None;
+    /// Batched RTTI vtable finder: for each `(rtti_name, label)` the PRIMARY
+    /// vtable — the one whose CompleteObjectLocator `offset` field (COL+0x04)
+    /// is 0 — or `None` (one `[-]` line naming `label`).
+    ///
+    /// A multiply-inherited class has one COL per vtable, and the first COL
+    /// in `.rdata` is a SECONDARY base for every MI UI class on every build
+    /// (`sequence::Component`: `0x28` ISelectable before `0x0`;
+    /// `OptionTab`: `0xc8, 0xc0, 0x28, 0x0` — research
+    /// `docs/touchscreen_native_research.md` §11.2), so taking the first
+    /// match returned a sub-vtable. Single-inheritance classes have one COL
+    /// (offset 0) and resolve as before.
+    ///
+    /// Cost is independent of the class count: one multi-pattern pass for
+    /// the names, one 4-aligned pass for COLs (signature 1, `pSelf`
+    /// self-reference, TypeDescriptor = name − 0x10), one 8-aligned pass for
+    /// the vtable meta pointers (`vtable[-1]` = COL address); the first
+    /// (lowest) meta pointer wins, as the old per-name scan did.
+    pub fn find_primary_vtables_by_rtti(&self, names: &[(&str, &str)]) -> Vec<Option<*const u8>> {
+        let mut out: Vec<Option<*const u8>> = vec![None; names.len()];
+        if names.is_empty() || self.size < 0x18 {
+            return out;
         }
-        let name_addr = name_matches[0].address;
+        let keys: Vec<String> = (0..names.len()).map(|i| format!("rtti#{i}")).collect();
+        let patterns: Vec<String> = names
+            .iter()
+            .map(|(rtti, _)| {
+                rtti.bytes()
+                    .map(|b| format!("{:02X}", b))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    + " 00"
+            })
+            .collect();
+        let pairs: Vec<(&str, &str)> = keys
+            .iter()
+            .zip(patterns.iter())
+            .map(|(k, p)| (k.as_str(), p.as_str()))
+            .collect();
+        let hits = scan_patterns_batch(self.base, self.size, &pairs);
 
-        unsafe {
-            // TypeDescriptor = name_addr - 0x10
-            let type_desc = name_addr.sub(0x10);
-            let td_rva = type_desc.offset_from(self.base) as u32;
-            let td_rva_pattern = format!(
-                "{:02X} {:02X} {:02X} {:02X}",
-                td_rva & 0xFF,
-                (td_rva >> 8) & 0xFF,
-                (td_rva >> 16) & 0xFF,
-                (td_rva >> 24) & 0xFF
-            );
-
-            let rva_matches = scan_pattern_all(self.base, self.size, &td_rva_pattern);
-            let mut col_addr: Option<*const u8> = None;
-
-            for m in &rva_matches {
-                // COL candidate = match - 0x0C
-                let candidate = m.address.sub(0x0C);
-                if candidate < self.base {
-                    continue;
+        // TypeDescriptor RVA -> name indices (two labels may share a name).
+        let mut by_td: HashMap<u32, Vec<usize>> = HashMap::new();
+        for (i, key) in keys.iter().enumerate() {
+            match hits.get(key) {
+                Some(hit) if hit.offset >= 0x10 => {
+                    by_td.entry((hit.offset - 0x10) as u32).or_default().push(i);
                 }
-                // x64 RTTI signature must be 1
-                if (candidate as *const u32).read_unaligned() != 1 {
-                    continue;
-                }
-                // pSelf must point back to COL
-                let p_self = (candidate.add(0x14) as *const u32).read_unaligned();
-                if self.base.add(p_self as usize) == candidate {
-                    col_addr = Some(candidate);
-                    break;
+                _ => log_warn!(
+                    "  [-] {} -- RTTI string \"{}\" not found",
+                    names[i].1,
+                    names[i].0
+                ),
+            }
+        }
+        if by_td.is_empty() {
+            return out;
+        }
+
+        let bytes = unsafe { std::slice::from_raw_parts(self.base, self.size) };
+        let rd32 =
+            |o: usize| u32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]);
+        // COL pass: per name, the primary COL's RVA (first in address order).
+        let mut primary_col: Vec<Option<usize>> = vec![None; names.len()];
+        let mut any_col: Vec<bool> = vec![false; names.len()];
+        let mut off = 0usize;
+        while off + 0x18 <= self.size {
+            if rd32(off) == 1 && rd32(off + 0x14) as usize == off {
+                if let Some(idx) = by_td.get(&rd32(off + 0x0C)) {
+                    let col_offset = rd32(off + 0x04);
+                    for &i in idx {
+                        any_col[i] = true;
+                        if col_offset == 0 && primary_col[i].is_none() {
+                            primary_col[i] = Some(off);
+                        }
+                    }
                 }
             }
-
-            let col = match col_addr {
-                Some(c) => c,
-                None => {
-                    log_warn!("  [-] {} -- CompleteObjectLocator not found", label);
-                    return None;
-                }
-            };
-
-            // Find pointer to COL (vtable[-1])
-            let col_bytes = (col as u64).to_le_bytes();
-            let col_ptr_pattern = col_bytes
-                .iter()
-                .map(|b| format!("{:02X}", b))
-                .collect::<Vec<_>>()
-                .join(" ");
-
-            let ptr_matches = scan_pattern_all(self.base, self.size, &col_ptr_pattern);
-            if ptr_matches.is_empty() {
-                log_warn!("  [-] {} -- vtable meta pointer not found", label);
-                return None;
-            }
-
-            // vtable = meta_ptr + 8
-            Some(ptr_matches[0].address.add(8))
+            off += 4;
         }
+
+        // Meta-pointer pass: absolute COL address -> name indices.
+        let base = self.base as u64;
+        let mut by_col: HashMap<u64, Vec<usize>> = HashMap::new();
+        for (i, col) in primary_col.iter().enumerate() {
+            match col {
+                Some(c) => by_col.entry(base + *c as u64).or_default().push(i),
+                None if any_col[i] => log_warn!(
+                    "  [-] {} -- no primary (offset 0) CompleteObjectLocator",
+                    names[i].1
+                ),
+                None if hits.contains_key(&keys[i]) => {
+                    log_warn!("  [-] {} -- CompleteObjectLocator not found", names[i].1)
+                }
+                None => {}
+            }
+        }
+        if by_col.is_empty() {
+            return out;
+        }
+        let end = base + self.size as u64;
+        let mut off = 0usize;
+        while off + 8 <= self.size {
+            let v = u64::from_le_bytes([
+                bytes[off],
+                bytes[off + 1],
+                bytes[off + 2],
+                bytes[off + 3],
+                bytes[off + 4],
+                bytes[off + 5],
+                bytes[off + 6],
+                bytes[off + 7],
+            ]);
+            if v >= base && v < end {
+                if let Some(idx) = by_col.get(&v) {
+                    for &i in idx {
+                        if out[i].is_none() && off + 8 < self.size {
+                            out[i] = Some(unsafe { self.base.add(off + 8) });
+                        }
+                    }
+                }
+            }
+            off += 8;
+        }
+        for (i, col) in primary_col.iter().enumerate() {
+            if col.is_some() && out[i].is_none() {
+                log_warn!("  [-] {} -- vtable meta pointer not found", names[i].1);
+            }
+        }
+        out
     }
 
     /// Find a RIP-relative MOV near a SHL reg, 0x6 instruction.

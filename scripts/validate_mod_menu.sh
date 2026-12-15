@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Offline validation for the mod-menu pure layers
 # (`src/mods/mod_menu/` — the rewritten menu's row model, tab builders, and
-# navigation state machine; growing as later steps add pure modules).
+# navigation state machine, the shared layout geometry and the touch hit map;
+# growing as later steps add pure modules).
 #
 # Usage:
 #   ./scripts/validate_mod_menu.sh
@@ -24,7 +25,7 @@ die() { echo "error: $*" >&2; exit 1; }
 note() { echo "[*] $*"; }
 
 MOD_SRC="$REPO_ROOT/src/mods/mod_menu"
-MODULES=(model.rs chrome.rs theme.rs)
+MODULES=(model.rs chrome.rs theme.rs layout.rs touch_map.rs)
 for f in "${MODULES[@]}"; do
   [[ -r "$MOD_SRC/$f" ]] || die "module source missing: src/mods/mod_menu/$f"
 done

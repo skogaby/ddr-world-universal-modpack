@@ -14,27 +14,24 @@ use crate::widgets::text_widget::{TextAlignment, TextWidget};
 use super::model::{Navigator, Row, RowKind, SelectorState, TabId};
 use super::{chrome, chrome_loader, theme, ModMenuState};
 
-/// Visible row slots per page.
-pub(super) const VISIBLE_ROWS: usize = 12;
+pub(super) use super::layout::VISIBLE_ROWS;
+use super::layout::{
+    ARROW_L_X, ARROW_R_X, CONTENT_X, LIST_START_Y, MODAL_H, MODAL_W, MODAL_X, MODAL_Y, RIGHT_X,
+    ROW_H, SCROLL_THUMB_MIN_H, SCROLL_TRACK_H, SCROLL_TRACK_Y, SCROLL_W, SCROLL_X, SELBAR_H,
+    SELBAR_W, SELBAR_X, SELBAR_Y_OFF, SELECTOR_Y, TAB_IND_H, TAB_IND_W, TAB_IND_X_OFF, TAB_IND_Y,
+    TAB_SPACING, TAB_X0, TAB_Y, VALUE_CX,
+};
 
 /// Visible CONTENT rows for a tab: the PLAYER tab surrenders its first row
 /// band to the pinned side selector (approved layout decision 2026-08-25).
 pub(super) fn visible_rows(tab: TabId) -> usize {
-    if tab == TabId::PlayerSettings {
-        VISIBLE_ROWS - 1
-    } else {
-        VISIBLE_ROWS
-    }
+    super::layout::visible_rows(tab == TabId::PlayerSettings)
 }
 
 /// Top of a tab's content rows: shifted one row band down on the PLAYER tab
 /// (the selector occupies the original first band).
 fn list_start_y(tab: TabId) -> f32 {
-    if tab == TabId::PlayerSettings {
-        LIST_START_Y + ROW_H
-    } else {
-        LIST_START_Y
-    }
+    super::layout::list_start_y(tab == TabId::PlayerSettings)
 }
 
 /// The Navigator for a tab: the PLAYER tab carries the pinned selector slot
@@ -42,12 +39,6 @@ fn list_start_y(tab: TabId) -> f32 {
 pub(super) fn navigator_for<'a>(tab: TabId, rows: &'a [Row]) -> Navigator<'a> {
     Navigator::new_with_pinned(rows, visible_rows(tab), tab == TabId::PlayerSettings)
 }
-
-// Modal footprint (the panel texture fills it; text is laid out inside it).
-const MODAL_X: f32 = 60.0;
-const MODAL_Y: f32 = 60.0;
-const MODAL_W: f32 = 1160.0;
-const MODAL_H: f32 = 600.0;
 
 /// The modal rect in integer pixel space — the animated background's
 /// scissor/constant rect (one source of truth with the panel above).
@@ -60,28 +51,18 @@ pub(super) fn modal_rect() -> (u16, u16, u16, u16) {
     )
 }
 
-const CONTENT_X: f32 = MODAL_X + 40.0; // 100
-const RIGHT_X: f32 = MODAL_X + MODAL_W - 40.0; // 1180 (right-aligned column)
-
 const TITLE_Y: f32 = MODAL_Y + 14.0;
 const TITLE_SCALE: f32 = 0.75;
 
-const TAB_Y: f32 = MODAL_Y + 56.0;
-const TAB_X0: f32 = CONTENT_X;
-const TAB_SPACING: f32 = 260.0;
 /// Active tab renders larger than inactive ones (a "grow" affordance on top
 /// of the color change; maintainer feedback 2026-08-24 — no brackets).
 const TAB_SCALE_ACTIVE: f32 = 0.62;
 const TAB_SCALE_INACTIVE: f32 = 0.52;
 
-const LIST_START_Y: f32 = MODAL_Y + 96.0; // 156
-const ROW_H: f32 = 34.0;
 const ROW_SCALE: f32 = 0.55;
 const CURSOR_X: f32 = CONTENT_X - 24.0;
 
-// PLAYER SETTINGS pinned selector (renders in the original first row band;
-// content shifts one band down on that tab).
-const SELECTOR_Y: f32 = LIST_START_Y;
+// PLAYER SETTINGS pinned selector (geometry in `layout`).
 const SELECTOR_SCALE: f32 = ROW_SCALE;
 
 // Session/framework banner (PLAYER tab): centered text over a backing strip
@@ -125,13 +106,7 @@ fn set_rgb(w: &TextWidget, c: [f32; 3]) {
 
 // ── Chrome geometry (ImageWidgets over the synthesized textures) ─────
 // First-deploy guesses tuned by maintainer visual review, like the text
-// layout above.
-
-/// Selection bar: spans the content area behind the selected row.
-const SELBAR_X: f32 = MODAL_X + 16.0; // 76
-const SELBAR_W: f32 = MODAL_W - 32.0; // 1128
-const SELBAR_H: f32 = 30.0;
-const SELBAR_Y_OFF: f32 = -4.0;
+// layout above. Positions shared with the touch hit map live in `layout`.
 
 /// Header backing bars: one per visible slot, shown on Header rows.
 const HDRBAR_X: f32 = MODAL_X + 24.0; // 84
@@ -139,25 +114,11 @@ const HDRBAR_W: f32 = MODAL_W - 48.0; // 1112
 const HDRBAR_H: f32 = 28.0;
 const HDRBAR_Y_OFF: f32 = -3.0;
 
-/// Active-tab indicator: an underline strip beneath the tab label (text
-/// width isn't queryable, so a fixed width underline reads cleaner than a
-/// backing box).
-const TAB_IND_W: f32 = 220.0;
-const TAB_IND_H: f32 = 4.0;
-const TAB_IND_X_OFF: f32 = -4.0;
-const TAB_IND_Y: f32 = TAB_Y + 30.0;
 /// Tab labels render center-aligned over their underline's midpoint
 /// (maintainer feedback 2026-08-24 — left-justified labels read misaligned
 /// against the fixed-width underline; centering also makes the active-tab
 /// grow affordance symmetric).
 const TAB_TEXT_CENTER_OFF: f32 = TAB_IND_X_OFF + TAB_IND_W / 2.0;
-
-/// Scrollbar: right edge of the content band, proportional thumb.
-const SCROLL_X: f32 = MODAL_X + MODAL_W - 20.0; // 1200
-const SCROLL_W: f32 = 6.0;
-const SCROLL_TRACK_Y: f32 = LIST_START_Y - 4.0; // 152
-const SCROLL_TRACK_H: f32 = VISIBLE_ROWS as f32 * ROW_H + 8.0; // 416
-const SCROLL_THUMB_MIN_H: f32 = 24.0;
 
 /// Pack an ABGR tint (alpha in the high byte — `ImageWidget::set_color`).
 const fn abgr(a: u8, r: u8, g: u8, b: u8) -> u32 {
@@ -194,9 +155,13 @@ pub(super) struct Slot {
 }
 
 /// Text-widget budget of `allocate_widgets` (title + credit + tabs +
-/// indicator + cursor + 12×2 slots + 2 footers + side selector + banner) —
-/// the chrome headroom check protects this count.
-const TEXT_WIDGET_COUNT: usize = 8 + TabId::ALL.len() + VISIBLE_ROWS * 2;
+/// indicator + cursor + 2 value arrows + 12×2 slots + 2 footers + side
+/// selector + banner) — the chrome headroom check protects this count.
+const TEXT_WIDGET_COUNT: usize = 10 + TabId::ALL.len() + VISIBLE_ROWS * 2;
+
+/// The value arrows' glyphs (R83; ASCII: `‹` `›` are missing from some
+/// game fonts).
+const ARROW_GLYPHS: [&str; 2] = ["<", ">"];
 /// Chrome-widget budget (panel + header bars + tab indicator + selection
 /// bar + scrollbar track/thumb + banner backing).
 const CHROME_WIDGET_COUNT: usize = 6 + VISIBLE_ROWS;
@@ -326,6 +291,23 @@ pub(super) fn allocate_widgets(state: &mut ModMenuState) {
         state.cursor_widget = Some(w);
     }
 
+    // The selected scalar / enum row's `<` / `>` (R83): fixed columns (the
+    // value text is centred between them; text width is not measurable).
+    for (slot, (glyph, x)) in state
+        .value_arrow_widgets
+        .iter_mut()
+        .zip(ARROW_GLYPHS.iter().zip([ARROW_L_X, ARROW_R_X]))
+    {
+        if let Some(w) = widget_renderer::create_text_widget() {
+            w.set_text(glyph);
+            w.set_position(x, LIST_START_Y);
+            w.set_alignment(TextAlignment::Center);
+            w.set_scale(ROW_SCALE, ROW_SCALE);
+            set_rgb(&w, p.tab_active);
+            *slot = Some(w);
+        }
+    }
+
     for i in 0..VISIBLE_ROWS {
         let y = LIST_START_Y + i as f32 * ROW_H;
         let label = widget_renderer::create_text_widget();
@@ -337,9 +319,9 @@ pub(super) fn allocate_widgets(state: &mut ModMenuState) {
             set_rgb(&lw, p.label);
 
             vw.set_text(".");
-            vw.set_position(RIGHT_X, y);
+            vw.set_position(VALUE_CX, y);
             vw.set_scale(ROW_SCALE, ROW_SCALE);
-            vw.set_alignment(TextAlignment::Right);
+            vw.set_alignment(TextAlignment::Center);
             set_rgb(&vw, p.value);
 
             state.slots.push(Slot {
@@ -450,6 +432,10 @@ pub(super) fn destroy_widgets(state: &mut ModMenuState) {
     if let Some(ref mut w) = state.cursor_widget {
         w.destroy();
     }
+    for w in state.value_arrow_widgets.iter_mut().flatten() {
+        w.destroy();
+    }
+    state.value_arrow_widgets = [None, None];
     for slot in &mut state.slots {
         slot.label.destroy();
         slot.value.destroy();
@@ -490,6 +476,9 @@ pub(super) fn raise_to_top(state: &ModMenuState) {
     text(&state.title_credit_widget);
     text(&state.indicator_widget);
     text(&state.cursor_widget);
+    for w in &state.value_arrow_widgets {
+        text(w);
+    }
     text(&state.footer_desc_widget);
     text(&state.footer_hints_widget);
     text(&state.side_selector_widget);
@@ -678,7 +667,7 @@ pub(super) fn refresh_all(state: &ModMenuState) {
         let row = &tab_rows[row_idx];
         let slot_y = start_y + slot_i as f32 * ROW_H;
         slot.label.set_position(CONTENT_X, slot_y);
-        slot.value.set_position(RIGHT_X, slot_y);
+        slot.value.set_position(VALUE_CX, slot_y);
         // Headers render uppercase over an accent backing bar, reading as
         // section dividers rather than options (maintainer feedback).
         let is_header = matches!(row.kind, RowKind::Header);
@@ -742,13 +731,23 @@ pub(super) fn refresh_all(state: &ModMenuState) {
                 set_rgb(&slot.value, c);
                 slot.value.show();
             }
+            RowKind::Action { text } => {
+                slot.value.set_text(text);
+                let c = if row.greyed { p.greyed } else { p.on_value };
+                set_rgb(&slot.value, c);
+                slot.value.show();
+            }
         }
     }
 
     // Cursor + selection bar + footer description follow the selection —
     // or the pinned selector when it holds focus (PLAYER tab).
     let selected = navigator.selected(&nav);
-    let selected_slot = selected.and_then(|idx| idx.checked_sub(nav.scroll));
+    // A touch scroll can leave the cursor outside the window (no selectable
+    // row on the page): no highlight then.
+    let selected_slot = selected
+        .and_then(|idx| idx.checked_sub(nav.scroll))
+        .filter(|&slot| slot < page);
     let pinned_focus = navigator.pinned_focused(&nav);
     // Highlight band Y: the focused slot's row band, or the selector band.
     let highlight_y = if pinned_focus {
@@ -764,6 +763,27 @@ pub(super) fn refresh_all(state: &ModMenuState) {
                 cw.show();
             }
             None => cw.hide(),
+        }
+    }
+    // R83: `<` / `>` on the selected scalar / enum row (greyed with it).
+    let arrowed = if pinned_focus {
+        None
+    } else {
+        selected
+            .and_then(|i| tab_rows.get(i))
+            .filter(|r| matches!(r.kind, RowKind::Scalar { .. } | RowKind::Enum { .. }))
+    };
+    for (w, x) in state.value_arrow_widgets.iter().zip([ARROW_L_X, ARROW_R_X]) {
+        let Some(w) = w else {
+            continue;
+        };
+        match (arrowed, highlight_y) {
+            (Some(row), Some(y)) => {
+                w.set_position(x, y);
+                set_rgb(w, if row.greyed { p.greyed } else { p.tab_active });
+                w.show();
+            }
+            _ => w.hide(),
         }
     }
     if let Some(ref bar) = state.selection_bar_widget {
@@ -810,9 +830,8 @@ pub(super) fn refresh_all(state: &ModMenuState) {
             let tex = strip_tex.unwrap_or_default();
             let len = tab_rows.len() as f32;
             let page_f = page as f32;
-            let track_y = start_y - 4.0;
-            let track_h = page_f * ROW_H + 8.0;
-            let thumb_h = (track_h * page_f / len.max(1.0)).max(SCROLL_THUMB_MIN_H);
+            let (track_y, track_h) = super::layout::scroll_track(is_player_tab);
+            let thumb_h = super::layout::thumb_height(track_h, tab_rows.len(), page);
             let denom = (len - page_f).max(1.0);
             let frac = (nav.scroll as f32 / denom).clamp(0.0, 1.0);
             let thumb_y = track_y + (track_h - thumb_h) * frac;
@@ -865,6 +884,9 @@ pub(super) fn hide_all_widgets(state: &ModMenuState) {
         w.hide();
     }
     if let Some(ref w) = state.cursor_widget {
+        w.hide();
+    }
+    for w in state.value_arrow_widgets.iter().flatten() {
         w.hide();
     }
     for slot in &state.slots {

@@ -2188,3 +2188,79 @@ SONG_SELECT → STAGE_INDICATOR directly (`scene::is_stage_entry`). A boot log w
 lines show `UNKNOWN_n` / `BUILD_ONLY_RAW_n` around a play cycle, or a song played entirely
 inside a non-GAMEPLAY scene, means the layout moved again — check the
 `[+] scene_layout (derived)` line. RE: `docs/ddr_world_scene_ids.md`.
+
+## RTTI: the first CompleteObjectLocator of a UI class is a secondary base (2026-12-14)
+
+Every multiply-inherited `sequence::` UI class (Component, GridPanel, View, MusicCard,
+OptionTab, …) lists its secondary-base COLs (`offset 0x28` ISelectable, `0xc0`, `0xc8`)
+BEFORE the primary one in `.rdata` on every supported build, so "first COL whose
+TypeDescriptor matches" yields a sub-vtable with 2 meaningful slots. `find_vtable_by_rtti`
+now picks the COL whose offset (COL+0x04) is 0; when you need a secondary vtable on purpose,
+add an explicit offset parameter rather than relying on table order. Related traps met in
+the same step: the ALL MUSIC wheel holds every song (≈1500 here) as GridPanel children, so a
+Component walk must skip off-screen slots cheaply or any node budget is spent before the
+visible cards; and `overlay_draw` untextured quad colours render as `0xAABBGGRR` (a
+"cyan" `0xE000E0FF` drew yellow). RE: `docs/touchscreen_native_research.md` §11.2.
+
+## Song wheel: a selection scrolls the wheel before the next tap lands (2026-12-14)
+
+`find_nearest_valid` on the song wheel moves the cursor at once, and `GridPanel::onUpdate`
+eases the new current card to its fixed row (top at y 280) within a few frames — so after a
+tap selects a card in another row, the card under the finger is a *different* one 100 ms
+later. Any "same item twice" logic on the wheel (double-tap = select + decide, R44) must
+remember the first tap's rectangle and treat a tap inside it as the same item for the
+pending window, not re-hit-test by position (`controllers/song_select_logic.rs`, the spot
+rule). The same holds for any later gesture that compares hits across frames (drag start
+item, long press). Also: the panel's "move" SE is played by `MusicPanel::handleInput`
+around its own grid call, never by `find_nearest_valid` — a programmatic selection is
+silent unless the mod replays it (`touch_controls::semantic`).
+
+## AFP clip bounds: 0x1007 is the node's own flag, 0x1025 includes mask children (2026-12-14)
+
+Reading a named clip's on-screen rectangle through libafp
+(`ui_tree::afp_bounds`): `afp_mc_get_param(0x1007)` reports only that node's visible bit — a
+child of a hidden parent still reads visible (P2's difficulty slots in a 1-player game), so
+check every clip on the path. The own-space bounds `0x1025` are the union of *all* children
+including masks: a song-select ten-key key's box ran ~700 px off the panel, and a difficulty
+slot's box covered its hidden score / effect children and overlapped both neighbours. Use the
+drawn bounds `0x102E` (masks and clip-depth children skipped) and, where the clip holds
+decoration, a drawn child (the slot's `base_usr` card). Outline the rects live before
+trusting them (`touch_controls.debug_outlines` draws clip targets green). The difficulty list
+also scrolls under the finger as the player steps, so its double-tap needs the wheel's spot
+rule (`controllers/song_select_panels.rs`).
+
+## GridPanel scroll: rate 0 makes the offset the content position (2026-12-14)
+
+`GridPanel::onUpdate` → `follow_target_offset` lays the children out from scratch every frame,
+then eases `offset[axis]` toward `target − cur.pos` at `rate` (+0x120, 0.75) and adds the offset
+to every child. Holding the rate at 0 turns the offset into a plain content position: a drag
+adds the finger travel to it, and a selection change moves nothing on screen (each item's place
+is layout + offset whichever item is current; `update_selection` compensates the ring wrap on
+the offset itself). So never model the offset — read `cur.pos − target` live each frame for the
+current item's displacement (`controllers/pixel_drag.rs`). Restore the rate as read on every
+exit path, and only if it still reads 0. A GridPanel's own Component rect is its layout box, not
+what it draws (the folder carousel's is 1280×270 at the canvas origin, cards at y 225–467):
+never hit-test or outline a grid by its rect.
+
+## Mac harness: SpiceAPI keypad writes can drop digits; screenshot.sh returns early (2026-12-14)
+
+`cli keypads write 0 1337` at the PIN screen sometimes registers only some digits (and the PIN
+screen times out to the title after ~3.5 min). Write one digit at a time and confirm each from a
+screenshot of the PIN boxes before the next. `screenshot.sh` prints the path before the JPEG is
+written: wait ~1 s before reading it.
+
+## Signature sweep: a harness that fails to compile used to sweep with the old binary (2026-12-15)
+
+`validate_signatures.sh` built the harness with `cargo build … || true` and only checked that a
+binary existed, so a compile error in `signatures.rs` printed the errors and then reported ALL
+GREEN from the previous build's binary. It now refuses (second, checked build). Also: a new
+derivation that misses on EVERY build is not a "gap" — the sweep stays green. Grep the per-build
+logs (`target/sig_harness/out/*.log`) for the new value names before calling a derivation swept.
+
+## Mod-menu TextWidgets: `‹` `›` are not safe glyphs (2026-12-15)
+
+The game's KBF fonts differ in coverage: `2d_font_system`, the songtitle, player and rival fonts
+have U+2039/U+203A, but `2d_font_ui` and `2d_font_ark_system` do not, and the font a TextWidget
+uses is a captured pointer of unknown identity. Use ASCII `<` `>` (present in every font; the
+PLAYER selector already draws them). Check any non-ASCII glyph with the KBF reader in
+`scripts/gen_title_glyph_table.py` (`font_codes`) against every `data/arc/2d_font_*.arc` first.

@@ -287,22 +287,52 @@ pub fn clear_aux_anchor() {
 // orchestrator's consumer kick (we're still inside its dispatcher call),
 // so the list is not yet submitted — same-thread, same-frame, safe.
 
-/// The registered topmost emitter (`fn()`), called once per frame after
-/// the dispatcher runs. Inside the call, [`with_topmost_writer`] targets
-/// the widget layer's private list.
-static TOPMOST_EMITTER: AtomicUsize = AtomicUsize::new(0);
+/// Registered topmost emitters, ascending `order` (equal orders in
+/// registration order), each called once per frame after the dispatcher
+/// runs. Inside a call, [`with_topmost_writer`] targets the widget layer's
+/// private list; a later emitter's records draw above an earlier one's.
+static TOPMOST_EMITTERS: Mutex<Vec<TopmostEmitter>> = Mutex::new(Vec::new());
+static TOPMOST_NEXT_ID: AtomicU32 = AtomicU32::new(1);
+/// Emitters at once (SMX overlay, touch feedback, touch diagnostics, …).
+const MAX_TOPMOST_EMITTERS: usize = 8;
+
+#[derive(Clone, Copy)]
+struct TopmostEmitter {
+    id: u32,
+    order: i32,
+    emit: fn(),
+}
 /// The widget layer's private CommandList — valid ONLY during the
 /// emitter call (published before, cleared after).
 static TOPMOST_LIST: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 static WARNED_NO_WIDGET_LAYER: AtomicBool = AtomicBool::new(false);
 
-/// Register the per-frame topmost emitter (SMX overlay). One consumer.
-pub fn set_topmost_emitter(f: fn()) {
-    TOPMOST_EMITTER.store(f as usize, Ordering::Release);
+/// Register a per-frame topmost emitter drawn in ascending `order` (the
+/// SMX overlay is 100 — drawn last, above everything; touch feedback 50).
+/// Returns its id for [`remove_topmost_emitter`], or `None` when the list
+/// is full (one WARN). Any thread.
+pub fn add_topmost_emitter(order: i32, emit: fn()) -> Option<u32> {
+    let Ok(mut list) = TOPMOST_EMITTERS.lock() else {
+        return None;
+    };
+    if list.len() >= MAX_TOPMOST_EMITTERS {
+        log_warn!("overlay_draw: topmost emitter list full -- emitter not registered");
+        return None;
+    }
+    let id = TOPMOST_NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let at = list
+        .iter()
+        .position(|e| e.order > order)
+        .unwrap_or(list.len());
+    list.insert(at, TopmostEmitter { id, order, emit });
+    Some(id)
 }
 
-pub fn clear_topmost_emitter() {
-    TOPMOST_EMITTER.store(0, Ordering::Release);
+/// Remove a topmost emitter (unknown ids are ignored). Any thread.
+pub fn remove_topmost_emitter(id: u32) {
+    if let Ok(mut list) = TOPMOST_EMITTERS.lock() {
+        list.retain(|e| e.id != id);
+    }
 }
 
 /// Whether topmost emission is available: the dispatcher detour AND the
@@ -351,7 +381,7 @@ unsafe fn resolve_widget_layer_list() -> *mut u8 {
 }
 
 /// Build + append records to the widget layer's private list, topmost.
-/// ONLY callable from inside the registered topmost emitter (the list is
+/// ONLY callable from inside a registered topmost emitter (the list is
 /// published around that call). The closure receives a [`RecordWriter`]
 /// whose base is the final destination (self-contained payload pointers
 /// stay valid). Fail-open with the shared WARN classes; returns whether
@@ -554,12 +584,21 @@ extern "C" fn dispatcher_hook() {
             }
         }
         let _topmost = diag::span(Scope::Topmost, 0);
-        let emitter = TOPMOST_EMITTER.load(Ordering::Acquire);
-        if emitter != 0 {
+        // Snapshot without blocking (registration is rare; a contended
+        // frame simply draws no topmost layer).
+        let mut emitters: [Option<fn()>; MAX_TOPMOST_EMITTERS] = [None; MAX_TOPMOST_EMITTERS];
+        let mut count = 0;
+        if let Ok(list) = TOPMOST_EMITTERS.try_lock() {
+            for (slot, e) in emitters.iter_mut().zip(list.iter()) {
+                *slot = Some(e.emit);
+                count += 1;
+            }
+        }
+        if count > 0 {
             TOPMOST_LIST.store(resolve_widget_layer_list(), Ordering::Release);
-            // SAFETY: stored from a valid `fn()` pointer.
-            let f: fn() = std::mem::transmute(emitter);
-            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f));
+            for f in emitters.iter().flatten() {
+                let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(*f));
+            }
             TOPMOST_LIST.store(std::ptr::null_mut(), Ordering::Release);
         }
     });

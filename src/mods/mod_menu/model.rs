@@ -101,18 +101,73 @@ pub enum RowKind {
     },
     /// Decorative section heading — label-only, never selectable.
     Header,
+    /// One-shot action: holds no value; RIGHT or a tap on its value area
+    /// fires the callback once with [`ACTION_FIRE`]. `text` renders in the
+    /// value column.
+    Action { text: String },
 }
+
+/// The value an action row's callback receives when it fires.
+pub const ACTION_FIRE: i32 = 1;
 
 impl RowKind {
     /// The row's current raw value as the change callbacks see it (bool →
-    /// 0/1, scalar → value, enum → `values[index]`); `None` for a header or
-    /// an enum whose index is out of range.
+    /// 0/1, scalar → value, enum → `values[index]`); `None` for a header, an
+    /// action or an enum whose index is out of range.
     pub fn current_value(&self) -> Option<i32> {
         match self {
             RowKind::Boolean { value } => Some(i32::from(*value)),
             RowKind::Scalar { value, .. } => Some(*value),
             RowKind::Enum { index, values, .. } => values.get(*index).copied(),
+            RowKind::Header | RowKind::Action { .. } => None,
+        }
+    }
+
+    /// The new raw value of a LEFT (`to_on = false`) / RIGHT press on an
+    /// action row: only RIGHT fires. `None` for every other kind (their
+    /// button edits live in the impure layer).
+    pub fn action_press(&self, to_on: bool) -> Option<i32> {
+        match self {
+            RowKind::Action { .. } => to_on.then_some(ACTION_FIRE),
+            _ => None,
+        }
+    }
+
+    /// The new raw value of a touch / mouse tap on the row's value area
+    /// (`up` = its right half), `None` = no change. Unlike a LEFT/RIGHT
+    /// button press, a tap cycles: a boolean toggles whichever half was
+    /// tapped, an enum steps to the next (right) / previous (left) value and
+    /// wraps at both ends (so a two-value OFF/ON enum toggles too); a scalar
+    /// steps by `step_coarse` when `coarse`, else `step_fine`, clamped at its
+    /// bounds as with the buttons.
+    pub fn touch_edit(&self, up: bool, coarse: bool) -> Option<i32> {
+        match self {
+            RowKind::Boolean { value } => Some(i32::from(!*value)),
+            RowKind::Scalar {
+                value,
+                min,
+                max,
+                step_fine,
+                step_coarse,
+                ..
+            } => {
+                let step = if coarse { *step_coarse } else { *step_fine };
+                let delta = if up { step } else { step.saturating_neg() };
+                let new_value = value.saturating_add(delta).clamp(*min, *max);
+                (new_value != *value).then_some(new_value)
+            }
+            RowKind::Enum { index, values, .. } => {
+                let n = values.len();
+                if n < 2 {
+                    return None;
+                }
+                let cur = (*index).min(n - 1);
+                let next = if up { (cur + 1) % n } else { (cur + n - 1) % n };
+                values.get(next).copied()
+            }
             RowKind::Header => None,
+            // A deliberate tap on the action's value text fires it.
+            RowKind::Action { .. } => Some(ACTION_FIRE),
         }
     }
 }
@@ -178,6 +233,10 @@ pub struct ContributedSnap {
     /// current value equals `value` (a Boolean parent: 1 = ON) — the
     /// contributed-row analogue of the framework's `ShowWhen::Equals`.
     pub show_when: Option<(String, i32)>,
+    /// The row's own visibility predicate as of this snapshot (`true` when
+    /// it has none). Unavailable rows are omitted, and a group left with no
+    /// available row loses its header.
+    pub available: bool,
 }
 
 /// Bound on `show_when` chains (a child of a child …); deeper — or cyclic —
@@ -228,7 +287,7 @@ pub fn build_global_tab(entries: &[ModEntrySnap], contributed: &[ContributedSnap
     for e in entries.iter().filter(|e| e.enabled && e.id != "mod-menu") {
         let owned: Vec<&ContributedSnap> = contributed
             .iter()
-            .filter(|c| c.owning_mod_id.as_deref() == Some(e.id.as_str()))
+            .filter(|c| c.available && c.owning_mod_id.as_deref() == Some(e.id.as_str()))
             .collect();
         if owned.is_empty() {
             continue;
@@ -247,7 +306,7 @@ pub fn build_global_tab(entries: &[ModEntrySnap], contributed: &[ContributedSnap
     }
     let unowned: Vec<&ContributedSnap> = contributed
         .iter()
-        .filter(|c| c.owning_mod_id.is_none())
+        .filter(|c| c.available && c.owning_mod_id.is_none())
         .collect();
     for c in unowned.iter().filter(|c| contributed_shown(c, &unowned, 0)) {
         rows.push(contributed_row(c));
@@ -693,10 +752,47 @@ impl<'a> Navigator<'a> {
                 }
             }
         }
+        let moved = cursor != nav.cursor;
         nav.cursor = cursor;
         // Scroll: never past the last full page, never below the cursor's page.
         nav.scroll = nav.scroll.min(len.saturating_sub(self.page));
-        self.follow_scroll(nav);
+        // A cursor that stayed put inside the window keeps the window as it
+        // is (a touch-scrolled window must not jump at the next rebuild).
+        if moved || !self.page_window(nav).contains(&nav.cursor) {
+            self.follow_scroll(nav);
+        }
+    }
+
+    /// Scroll the window to `scroll` (touch drag, wheel, scrollbar), clamped
+    /// to the last full page. The cursor stays on a selectable row inside the
+    /// window: one that left it moves to the nearest selectable row of the new
+    /// window (unchanged when the window holds none — no highlight then).
+    /// Pinned focus is kept. Returns whether anything changed.
+    pub fn scroll_to(&self, nav: &mut NavState, scroll: usize) -> bool {
+        let before = *nav;
+        nav.scroll = scroll.min(self.rows.len().saturating_sub(self.page));
+        if !(self.pinned && nav.pinned_focus) {
+            let window = self.page_window(nav);
+            let selectable = |i: &usize| self.rows.get(*i).is_some_and(|r| r.selectable());
+            if !window.contains(&nav.cursor) || !selectable(&nav.cursor) {
+                let target = if nav.cursor < window.start {
+                    window.clone().find(selectable)
+                } else {
+                    window.clone().rev().find(selectable)
+                };
+                if let Some(t) = target {
+                    nav.cursor = t;
+                }
+            }
+        }
+        *nav != before
+    }
+
+    /// [`Navigator::scroll_to`] relative to the current scroll (positive =
+    /// later rows).
+    pub fn scroll_by(&self, nav: &mut NavState, delta: i32) -> bool {
+        let target = (nav.scroll as i64 + i64::from(delta)).max(0) as usize;
+        self.scroll_to(nav, target)
     }
 
     /// Keep the cursor inside the visible window (the old `adjust_scroll`),
@@ -752,6 +848,71 @@ impl<'a> Navigator<'a> {
 mod tests {
     use super::*;
 
+    fn enum_row(index: usize) -> RowKind {
+        RowKind::Enum {
+            index,
+            values: vec![10, 20, 30],
+            labels: vec!["A".into(), "B".into(), "C".into()],
+        }
+    }
+
+    #[test]
+    fn touch_edit_toggles_booleans_both_ways() {
+        let off = RowKind::Boolean { value: false };
+        let on = RowKind::Boolean { value: true };
+        for up in [false, true] {
+            assert_eq!(off.touch_edit(up, false), Some(1));
+            assert_eq!(on.touch_edit(up, false), Some(0));
+        }
+    }
+
+    #[test]
+    fn touch_edit_wraps_enums_both_ways() {
+        assert_eq!(enum_row(0).touch_edit(true, false), Some(20));
+        assert_eq!(enum_row(1).touch_edit(true, false), Some(30));
+        assert_eq!(enum_row(2).touch_edit(true, false), Some(10));
+        assert_eq!(enum_row(2).touch_edit(false, false), Some(20));
+        assert_eq!(enum_row(0).touch_edit(false, false), Some(30));
+        // A two-value OFF/ON enum toggles from either half.
+        let off_on = |index| RowKind::Enum {
+            index,
+            values: vec![0, 1],
+            labels: vec!["OFF".into(), "ON".into()],
+        };
+        assert_eq!(off_on(0).touch_edit(true, false), Some(1));
+        assert_eq!(off_on(1).touch_edit(true, false), Some(0));
+        assert_eq!(off_on(1).touch_edit(false, false), Some(0));
+        assert_eq!(off_on(0).touch_edit(false, false), Some(1));
+        // Degenerate lists and an out-of-range index.
+        let single = RowKind::Enum {
+            index: 0,
+            values: vec![5],
+            labels: vec!["X".into()],
+        };
+        assert_eq!(single.touch_edit(true, false), None);
+        assert_eq!(enum_row(9).touch_edit(true, false), Some(10));
+        assert_eq!(RowKind::Header.touch_edit(true, false), None);
+    }
+
+    #[test]
+    fn touch_edit_clamps_scalars() {
+        let scalar = |value| RowKind::Scalar {
+            value,
+            min: 0,
+            max: 100,
+            step_fine: 25,
+            step_coarse: 50,
+            formatted: None,
+        };
+        assert_eq!(scalar(50).touch_edit(true, false), Some(75));
+        assert_eq!(scalar(50).touch_edit(false, false), Some(25));
+        assert_eq!(scalar(90).touch_edit(true, false), Some(100));
+        assert_eq!(scalar(100).touch_edit(true, false), None);
+        assert_eq!(scalar(0).touch_edit(false, false), None);
+        assert_eq!(scalar(10).touch_edit(false, false), Some(0));
+        assert_eq!(scalar(20).touch_edit(true, true), Some(70));
+    }
+
     fn mods(v: &[(&str, bool)]) -> Vec<ModEntrySnap> {
         v.iter()
             .map(|(id, enabled)| ModEntrySnap {
@@ -778,6 +939,17 @@ mod tests {
             },
             owning_mod_id: owner.map(str::to_string),
             show_when: None,
+            available: true,
+        }
+    }
+
+    fn action_contrib(key: &str, owner: &str, available: bool) -> ContributedSnap {
+        ContributedSnap {
+            kind: RowKind::Action {
+                text: "GO".to_string(),
+            },
+            available,
+            ..contrib(key, Some(owner))
         }
     }
 
@@ -859,6 +1031,66 @@ mod tests {
         assert_eq!(rows[0].label, "FPS");
         assert!(!rows[0].selectable());
         assert_eq!(rows[4].description, "orphan hint");
+    }
+
+    #[test]
+    fn global_tab_omits_unavailable_rows_and_empty_groups() {
+        let entries = mods(&[("touch", true), ("other", true)]);
+        let contributed = vec![
+            contrib("feedback", Some("touch")),
+            action_contrib("insert_coin", "touch", false),
+            action_contrib("end_session", "touch", true),
+            action_contrib("hidden_only", "other", false),
+            ContributedSnap {
+                available: false,
+                ..contrib("orphan", None)
+            },
+        ];
+        let keys: Vec<String> = build_global_tab(&entries, &contributed)
+            .into_iter()
+            .map(|r| r.key)
+            .collect();
+        // "other" has no available row → no header either.
+        assert_eq!(keys, vec!["__header_touch", "feedback", "end_session"]);
+    }
+
+    #[test]
+    fn action_rows_fire_once_and_hold_no_value() {
+        let action = RowKind::Action {
+            text: "INSERT".to_string(),
+        };
+        assert_eq!(action.current_value(), None);
+        // Either half of the value area fires; START-held coarse is moot.
+        assert_eq!(action.touch_edit(true, false), Some(ACTION_FIRE));
+        assert_eq!(action.touch_edit(false, true), Some(ACTION_FIRE));
+        // Buttons: RIGHT fires, LEFT never does.
+        assert_eq!(action.action_press(true), Some(ACTION_FIRE));
+        assert_eq!(action.action_press(false), None);
+        assert_eq!(RowKind::Boolean { value: false }.action_press(true), None);
+        // Selectable like any value row.
+        let row = Row {
+            key: "a".into(),
+            label: "A".into(),
+            description: String::new(),
+            kind: action,
+            source: RowSource::Contributed,
+            greyed: false,
+        };
+        assert!(row.selectable());
+    }
+
+    #[test]
+    fn an_action_is_never_a_show_when_parent() {
+        let entries = mods(&[("m", true)]);
+        let contributed = vec![
+            action_contrib("go", "m", true),
+            child_of(contrib("child", Some("m")), "go", ACTION_FIRE),
+        ];
+        let keys: Vec<String> = build_global_tab(&entries, &contributed)
+            .into_iter()
+            .map(|r| r.key)
+            .collect();
+        assert_eq!(keys, vec!["__header_m", "go"]);
     }
 
     #[test]
@@ -1477,5 +1709,74 @@ mod tests {
             RowKind::Enum { index, .. } => assert_eq!(*index, 0),
             other => panic!("theme row kind {other:?}"),
         }
+    }
+
+    #[test]
+    fn scroll_to_clamps_and_keeps_cursor_in_window() {
+        let rows: Vec<Row> = (0..30).map(|i| bool_row(&format!("r{i}"), false)).collect();
+        let nav_over = Navigator::new(&rows, 12);
+        let mut nav = NavState::default();
+        assert!(nav_over.scroll_to(&mut nav, 100));
+        assert_eq!(nav.scroll, 18, "clamped to the last full page");
+        assert_eq!(nav.cursor, 18, "cursor pulled to the window's first row");
+        assert!(nav_over.page_window(&nav).contains(&nav.cursor));
+        // Back up: the cursor (18) leaves the window 0..12 at the bottom.
+        assert!(nav_over.scroll_by(&mut nav, -18));
+        assert_eq!((nav.scroll, nav.cursor), (0, 11));
+        // A cursor already inside the window does not move.
+        nav.cursor = 5;
+        assert!(nav_over.scroll_by(&mut nav, 3));
+        assert_eq!((nav.scroll, nav.cursor), (3, 5));
+        assert!(!nav_over.scroll_by(&mut nav, 0));
+        assert!(nav_over.scroll_by(&mut nav, -1000));
+        assert_eq!(nav.scroll, 0);
+    }
+
+    #[test]
+    fn scroll_to_skips_unselectable_and_keeps_pinned_focus() {
+        let mut rows = vec![header("__h")];
+        rows.extend((0..5).map(|i| bool_row(&format!("g{i}"), true)));
+        rows.extend((0..20).map(|i| bool_row(&format!("r{i}"), false)));
+        let nav_over = Navigator::new(&rows, 4);
+        let mut nav = NavState {
+            cursor: 6,
+            scroll: 3,
+            pinned_focus: false,
+        };
+        // Window 1..5 holds greyed rows only: the cursor stays put.
+        nav_over.scroll_to(&mut nav, 1);
+        assert_eq!((nav.scroll, nav.cursor), (1, 6));
+        // Window 4..8: rows 6, 7 selectable; cursor 6 is inside — unchanged.
+        nav_over.scroll_to(&mut nav, 4);
+        assert_eq!(nav.cursor, 6);
+        // Pinned focus is kept (PLAYER tab selector).
+        let pinned = Navigator::new_with_pinned(&rows, 4, true);
+        let mut nav = NavState {
+            cursor: 6,
+            scroll: 0,
+            pinned_focus: true,
+        };
+        pinned.scroll_to(&mut nav, 10);
+        assert!(pinned.pinned_focused(&nav));
+        assert_eq!((nav.scroll, nav.cursor), (10, 6));
+    }
+
+    #[test]
+    fn rebuild_keeps_a_touch_scrolled_window() {
+        // Header directly above the window's first row: a rebuild must not
+        // pull it back into view while the cursor sits inside the window.
+        let mut rows: Vec<Row> = (0..10).map(|i| bool_row(&format!("a{i}"), false)).collect();
+        rows.push(header("__h"));
+        rows.extend((0..10).map(|i| bool_row(&format!("b{i}"), false)));
+        let nav_over = Navigator::new(&rows, 4);
+        let mut nav = NavState::default();
+        nav_over.scroll_to(&mut nav, 11);
+        assert_eq!((nav.scroll, nav.cursor), (11, 11));
+        nav_over.clamp_after_rebuild(&mut nav);
+        assert_eq!((nav.scroll, nav.cursor), (11, 11));
+        // A cursor outside the window still re-scrolls.
+        nav.cursor = 2;
+        nav_over.clamp_after_rebuild(&mut nav);
+        assert_eq!(nav.scroll, 2);
     }
 }

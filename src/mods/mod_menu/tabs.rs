@@ -61,6 +61,10 @@ pub(super) fn rebuild_tabs(state: &mut ModMenuState) {
             kind: convert_kind(&r.kind),
             owning_mod_id: r.visible_when.as_ref().map(|(parent, _)| parent.clone()),
             show_when: r.show_when.clone(),
+            // Evaluated under the state lock (the predicate contract).
+            available: r.visible_if.as_ref().map_or(true, |pred| {
+                std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| pred())).unwrap_or(false)
+            }),
         })
         .collect();
 
@@ -220,5 +224,6 @@ fn convert_kind(k: &RegKind) -> model::RowKind {
             values: values.clone(),
             labels: labels.clone(),
         },
+        RegKind::Action { text } => model::RowKind::Action { text: text.clone() },
     }
 }

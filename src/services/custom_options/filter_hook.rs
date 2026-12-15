@@ -152,6 +152,43 @@ static mut CACHED_SCENE_MC_ID: [u32; 2] = [0, 0];
 /// and threading as [`CACHED_SCENE_MC_ID`].
 static mut CACHED_SCENE_PREFIX: [Option<String>; 2] = [None, None];
 
+/// One side's option tab strip as its last filter pass saw it (read by
+/// touch-controls' options overlay to hit the tab headers, R82).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TabStrip {
+    /// The form's scene layer (a libafp layer id).
+    pub layer: u32,
+    /// The form's clip prefix (`<prefix>/tab_usr/tab<N>_usr/...`).
+    pub prefix: String,
+    /// The active tab, 1-based (1..=5 the native pages, 6 the Mods tab).
+    pub active_tab: i32,
+}
+
+/// The number of tab headers the strip shows.
+pub const TAB_COUNT: i32 = 6;
+
+/// Per-side copy of the last filter pass for other threads (leaf lock; the
+/// detour only `try_lock`s it). Cleared when the side's OptionForm dies.
+static TAB_STRIPS: std::sync::Mutex<[Option<TabStrip>; 2]> = std::sync::Mutex::new([None, None]);
+
+/// `side`'s tab strip while its OptionForm lives (`None` before its first
+/// filter pass, after it closed, or for a form without mod rows).
+pub fn tab_strip(side: u8) -> Option<TabStrip> {
+    TAB_STRIPS
+        .lock()
+        .ok()
+        .and_then(|g| g.get(side as usize).cloned().flatten())
+}
+
+/// The OptionForm of `side` is being destroyed: forget its strip.
+pub(crate) fn forget_tab_strip(side: u8) {
+    if let Ok(mut g) = TAB_STRIPS.lock() {
+        if let Some(slot) = g.get_mut(side as usize) {
+            *slot = None;
+        }
+    }
+}
+
 /// Resolve dependencies and install the detour. Returns `true` on
 /// success; any signature miss or hook-install failure logs a warning
 /// and returns `false`, leaving the native filter in place.
@@ -292,6 +329,15 @@ fn filter_detour_body(scene_parent: *mut u8, tab_selection: *mut u8) {
             // Cache scene context for set_tab_highlight, also per side.
             (*std::ptr::addr_of_mut!(CACHED_SCENE_MC_ID))[side as usize] = scene_mc_id;
             (*std::ptr::addr_of_mut!(CACHED_SCENE_PREFIX))[side as usize] = Some(prefix.clone());
+            if let Ok(mut g) = TAB_STRIPS.try_lock() {
+                if let Some(slot) = g.get_mut(side as usize) {
+                    *slot = Some(TabStrip {
+                        layer: scene_mc_id,
+                        prefix: prefix.clone(),
+                        active_tab,
+                    });
+                }
+            }
         }
 
         // ── Phase 1a: title-box visibility ──────────────────────────────

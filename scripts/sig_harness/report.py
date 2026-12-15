@@ -130,7 +130,22 @@ ALT_GROUPS: list[set[str]] = [
     # null-checked (20260721+, informational) or a CALL NOPed while hosted
     # (20250805 / 20260224).
     {"ddr_sel_shutter_jacket_vis_guard", "ddr_sel_shutter_jacket_vis_call"},
+    # e-amusement entry login (touch Step 18): the login-options card row
+    # and the sign-up / transfer flow (20260224+) vs the 20250805 login
+    # prompt without cards or new-pass steps.
+    {"eam_login_options_state", "eam_login_legacy"},
+    {"eam_signup_choice_offset", "eam_login_legacy"},
 ]
+
+# Names of game features a build introduced: a miss on an OLDER build is by
+# design (the class / code does not exist there; its consumer degrades). The
+# value is the first build (`YYYYMMDD`) that has it.
+INTRODUCED_IN: dict[str, str] = {
+    # touch Step 23: the Grade (dan) folder classes.
+    "ui_vt_grade_panel": "20260721",
+    "ui_vt_grade_card": "20260721",
+    "ui_vt_grade_prepare_panel": "20260721",
+}
 
 
 # ── report ──────────────────────────────────────────────────────────────────
@@ -179,6 +194,9 @@ def main() -> int:
                 for alt in sorted(group):
                     if alt != name and alt in builds[build]["resolved"]:
                         return alt
+        first = INTRODUCED_IN.get(name)
+        if first and re.fullmatch(r"\d{8}", build) and build < first:
+            return f"(not in builds before {first})"
         return None
 
     w = max(8, max(len(b) for b in build_names))

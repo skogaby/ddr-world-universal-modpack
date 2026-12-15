@@ -21,7 +21,7 @@
 //! - **Touch overlay** (Step 3): per-player menu-nav / pinpad /
 //!   insert-card / visibility buttons rendered natively (overlay-draw
 //!   quads + label TextWidgets, working in exclusive fullscreen), fed by
-//!   a game-window WndProc subclass (WM_TOUCH / WM_POINTER / mouse).
+//!   `services::touch_input` (the overlay is its priority-0 consumer).
 //!   Presses inject through the ark IO vtable seams: menu buttons +
 //!   card scans via the IO-dispatcher detour's object-byte writes,
 //!   pinpad via the 10-key impl detour (see `input_manager`).
@@ -171,6 +171,19 @@ fn register_menu_rows(settings: &config::SmxSettings) {
     });
 }
 
+/// Whether the SMX overlay's pinpad for `side` is on screen (see
+/// [`overlay::pinpad_visible`]).
+pub fn pinpad_visible(side: usize) -> bool {
+    overlay::pinpad_visible(side)
+}
+
+/// The operator's `smx_hardware.p1card` / `p2card` strings (unparsed;
+/// touch-controls' INSERT CARD falls back to them).
+pub fn card_ids() -> [Option<String>; 2] {
+    let s = config::load();
+    [s.p1card, s.p2card]
+}
+
 pub struct SmxHardwareMod;
 
 impl SmxHardwareMod {
@@ -266,9 +279,10 @@ impl Mod for SmxHardwareMod {
         input_inject::activate(cards);
 
         // 4. Touchscreen overlay (Step 3): native-rendered buttons whose
-        //    presses drive menu/pinpad/card injection. The window
-        //    subclass + widget allocation happen lazily from a per-frame
-        //    callback once the game window / widget renderer exist.
+        //    presses drive menu/pinpad/card injection. Widget allocation
+        //    happens lazily from a per-frame callback once the widget
+        //    renderer exists; touch_input subclasses the game window once
+        //    it exists.
         if settings.overlay_enabled {
             overlay::activate(
                 [cards[0].is_some(), cards[1].is_some()],
@@ -277,10 +291,7 @@ impl Mod for SmxHardwareMod {
             );
             touch::activate(settings.touch_debounce_ms);
             if FRAME_CB_ID.load(Ordering::Acquire) == usize::MAX {
-                let id = input_manager::on_frame(Arc::new(|| {
-                    overlay::tick();
-                    touch::tick();
-                }));
+                let id = input_manager::on_frame(Arc::new(overlay::tick));
                 FRAME_CB_ID.store(id, Ordering::Release);
             }
         }

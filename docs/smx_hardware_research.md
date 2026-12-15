@@ -177,6 +177,8 @@ never lit slot 0).
   bounded `GetOverlappedResultEx` wait each).
 - Touchscreen input arrives as MOUSE events under CrossOver (WM_TOUCH /
   WM_POINTER never fire); the WndProc handles all three paths.
+  (The subclass and its close path now live in `services::touch_input`,
+  shared with Touch Controls; the SMX overlay is its priority-0 consumer.)
 - Clicking the window's close button can produce NO window message at all;
   the subclass owns the close (SC_CLOSE/WM_CLOSE → transport shutdown →
   1.5 s grace → `TerminateProcess`, spice2x's own force-shutdown endgame —

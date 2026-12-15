@@ -42,6 +42,14 @@
 //! `scene_manager::game_scene_id_1idx` (30 on 20260721–20261027, 29 on
 //! 20261124).
 //!
+//! ## Mod-menu trigger
+//!
+//! `touch-controls`' "End Session" action row (sweep G-P2-7) calls
+//! [`request_end_session`]: the trigger runs on the next frame (the frame
+//! callback, the game thread — never inside the menu's input stack) through
+//! the same gates and latch, only at plain song select. [`end_session_ready`],
+//! [`session_fired`] and [`session_entered`] feed the row's visibility.
+//!
 //! Quick Logout itself writes no taint and no game state. Tainted sides'
 //! logout saves are handled by the logout-save sanitiser in
 //! `custom_options_persistence` (score-stripped, profile forwarded).
@@ -92,6 +100,10 @@ static SEQUENCE_FINISH: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 /// Per-session trigger latch. Set at trigger; cleared on the next transition
 /// into SONG_SELECT (new session or aborted chain — either way, re-arm).
 static FIRED: AtomicBool = AtomicBool::new(false);
+/// Enabled with every gate passed (the mod-menu row's visibility).
+static READY: AtomicBool = AtomicBool::new(false);
+/// A mod-menu trigger waiting for the next frame.
+static MENU_TRIGGER_PENDING: AtomicBool = AtomicBool::new(false);
 /// One-time WARN latch for the degraded session gate (stage_records down).
 static SESSION_GATE_WARNED: AtomicBool = AtomicBool::new(false);
 /// Diagnostics epoch: when the trigger fired.
@@ -143,6 +155,7 @@ fn clear_gestures() {
 pub struct QuickLogoutMod {
     input_cb: Option<usize>,
     scene_cb: Option<usize>,
+    frame_cb: Option<usize>,
 }
 
 impl QuickLogoutMod {
@@ -150,8 +163,47 @@ impl QuickLogoutMod {
         Self {
             input_cb: None,
             scene_cb: None,
+            frame_cb: None,
         }
     }
+}
+
+/// Whether quick-logout is enabled and able to trigger.
+pub fn end_session_ready() -> bool {
+    READY.load(Ordering::Acquire)
+}
+
+/// Whether the trigger already fired this session (re-armed at song select).
+pub fn session_fired() -> bool {
+    FIRED.load(Ordering::Acquire)
+}
+
+/// Per-side entered flags (`None` = the session gate is degraded).
+pub fn session_entered() -> Option<[bool; 2]> {
+    entered_sides()
+}
+
+/// Ask for the trigger from the mod menu: it runs on the next frame at plain
+/// song select through every gate of the gesture's trigger. False when
+/// quick-logout is not ready.
+pub fn request_end_session() -> bool {
+    if !end_session_ready() {
+        return false;
+    }
+    MENU_TRIGGER_PENDING.store(true, Ordering::Release);
+    true
+}
+
+/// Frame callback: run a pending mod-menu trigger (O(1) while idle).
+fn on_frame() {
+    if !MENU_TRIGGER_PENDING.swap(false, Ordering::AcqRel) {
+        return;
+    }
+    if scene_manager::current_scene() != scene::SONG_SELECT {
+        log_info!("QuickLogout: mod-menu end session ignored -- not at song select");
+        return;
+    }
+    try_trigger("the mod menu");
 }
 
 impl Mod for QuickLogoutMod {
@@ -199,10 +251,19 @@ impl Mod for QuickLogoutMod {
         let id = scene_manager::on_scene_change(Box::new(on_scene_change));
         self.scene_cb = Some(id);
 
+        let id = input_manager::on_frame(Arc::new(on_frame));
+        self.frame_cb = Some(id);
+        READY.store(true, Ordering::Release);
+
         log_info!("QuickLogout: enabled (triple-9 at song select ends the session)");
     }
 
     fn disable(&mut self) {
+        READY.store(false, Ordering::Release);
+        MENU_TRIGGER_PENDING.store(false, Ordering::Release);
+        if let Some(id) = self.frame_cb.take() {
+            input_manager::remove_frame_callback(id);
+        }
         if let Some(id) = self.input_cb.take() {
             input_manager::remove_callback(id);
         }
@@ -249,7 +310,7 @@ fn on_input_event(event: &InputEvent) {
     };
 
     if triggered {
-        try_trigger(side);
+        try_trigger(if side == 0 { "P1" } else { "P2" });
     }
 }
 
@@ -279,7 +340,7 @@ fn entered_sides() -> Option<[bool; 2]> {
 /// `finish(child, <game id of scene 29>)`. `finish` is synchronous — our scene hook runs
 /// re-entrantly during the call (verified deadlock-free: the input manager
 /// dispatches callbacks outside its lock) — so NO lock may be held across it.
-fn try_trigger(trigger_side: usize) {
+fn try_trigger(trigger_by: &str) {
     // Gate 1: per-session latch.
     if FIRED.load(Ordering::Acquire) {
         return;
@@ -346,8 +407,8 @@ fn try_trigger(trigger_side: usize) {
         }
     };
     log_info!(
-        "QuickLogout: triggered by P{} at song select -- P1: {}; P2: {}",
-        trigger_side + 1,
+        "QuickLogout: triggered by {} at song select -- P1: {}; P2: {}",
+        trigger_by,
         describe(0),
         describe(1)
     );

@@ -193,6 +193,15 @@ fn delay_presets() -> Vec<i32> {
     (0..=DELAY_MAX_MS).step_by(500).collect()
 }
 
+/// Set while the mod is enabled and its pinpad listener is registered.
+static ENABLED: AtomicBool = AtomicBool::new(false);
+
+/// Whether pinpad 1 / 3 currently restart / fail during gameplay (the mod is
+/// enabled and listening). Read by `touch_controls`' gameplay gestures.
+pub fn is_enabled() -> bool {
+    ENABLED.load(Ordering::Acquire)
+}
+
 // ── "SKIP RESULTS ON FAST EXIT" player option ────────────────────────
 /// Per-side choice for the quick-fail gesture (press 3), written by the
 /// `skip_results_fast_exit` options-menu row and read at gesture time.
@@ -632,6 +641,7 @@ impl Mod for QuickRestartOrFailMod {
             on_input_event(event);
         }));
         self.input_cb_id = Some(id);
+        ENABLED.store(true, Ordering::Release);
 
         // Each fresh gameplay starts a clean song: clear the per-song
         // quick-fail taint so a stale fail from the previous song can't
@@ -678,6 +688,7 @@ impl Mod for QuickRestartOrFailMod {
     }
 
     fn disable(&mut self) {
+        ENABLED.store(false, Ordering::Release);
         if let Some(id) = self.input_cb_id.take() {
             input_manager::remove_callback(id);
         }

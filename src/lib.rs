@@ -231,6 +231,9 @@ fn init() {
         Box::new(mods::background_dancers::BackgroundDancersMod::new()),
         Box::new(mods::ddr_selection::DdrSelectionMod::new()),
         Box::new(mods::smx_hardware::SmxHardwareMod::new()),
+        // After smx_hardware: owns touch_input's recognizer parameters
+        // while enabled (the SMX overlay stays the priority-0 consumer).
+        Box::new(mods::touch_controls::TouchControlsMod::new()),
         // After assist_tick: its enable registers the tick-alignment
         // listener on the assist-tick mod (order matters only for the log).
         Box::new(mods::gameplay_timing_fixes::GameplayTimingFixesMod::new()),
@@ -659,6 +662,11 @@ fn init() {
 
     services::audio_sync_diag::init(&signatures);
     profiling::tick("audio_sync_diag");
+
+    // 6c3. UI tree — the game's Component rectangles for touch controls
+    // (read-only; all-or-nothing over the derive_ui_tree anchors).
+    let _ = services::ui_tree::init(&signatures, &game_module);
+    profiling::tick("ui_tree");
 
     // 6d. Cull-window service — stashes the two derived cull patch sites +
     // module bounds. No code is patched here; the first contributor mod

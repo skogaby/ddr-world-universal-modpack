@@ -13,10 +13,19 @@
 //! language init `FUN_180001060` call — RE
 //! `docs/ddr_selection_theme_score_sets.md` §3).
 //!
-//! Callers: `custom_resolution::debug_ui` (SD vs HD debug-UI tables) and
+//! `arkGetCurrentMode(u32* out)` reports the ark's top-level mode — the
+//! `MainMode` task's state (arkmdx `MainMode::virtual_5` / its maker switch
+//! `0x66d0` on 20260915): 1 diagnosis, 2 EA licence, 3 game, **4 the test
+//! (operator) menu** (`ArkTestModeInstance`, entered from the game mode on
+//! the TEST button), 5 error, 6 QC mode (`ArkQcMode`; the state gamemdx's
+//! "no entries / mute" checks test). The export body is the same on every
+//! ark build.
+//!
+//! Callers: `custom_resolution::debug_ui` (SD vs HD debug-UI tables),
 //! DDR SELECTION (AUTO: A3's own UI, gold or white; the theme stage panel's
-//! area texture and area package). Any thread; fail-open (`None` when the ark
-//! or its export is unavailable).
+//! area texture and area package), and the operator-menu state
+//! (`touch_controls`' operator widgets, `custom_resolution`'s present mode).
+//! Any thread; fail-open (`None` when the ark or its export is unavailable).
 
 use std::ffi::CString;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -36,6 +45,10 @@ pub const MACHINE_TYPE_GOLD: i32 = 4;
 static MACHINE_TYPE: AtomicUsize = AtomicUsize::new(0);
 static LICENCE_KEY_VERSION: AtomicUsize = AtomicUsize::new(0);
 static GAME_LANGUAGE: AtomicUsize = AtomicUsize::new(0);
+static CURRENT_MODE: AtomicUsize = AtomicUsize::new(0);
+
+/// `arkGetCurrentMode`'s value while the test (operator) menu runs.
+pub const ARK_MODE_TEST: i32 = 4;
 
 fn getter(slot: &AtomicUsize, export: &str) -> Option<GetI32Fn> {
     let mut addr = slot.load(Ordering::Acquire);
@@ -79,4 +92,16 @@ pub fn licence_key_version() -> Option<i32> {
 /// Chinese). `None` when the export is unavailable.
 pub fn game_language() -> Option<i32> {
     query(&GAME_LANGUAGE, "arkMDXGetGameOptionsLanguage")
+}
+
+/// The ark's top-level mode (`arkGetCurrentMode`), or `None` when the
+/// export is unavailable.
+pub fn ark_mode() -> Option<i32> {
+    query(&CURRENT_MODE, "arkGetCurrentMode")
+}
+
+/// Whether the ark's test (operator) menu is running — in any game scene.
+/// `false` when the mode is unreadable.
+pub fn test_menu_active() -> bool {
+    ark_mode() == Some(ARK_MODE_TEST)
 }

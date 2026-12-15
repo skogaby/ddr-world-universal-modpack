@@ -67,6 +67,73 @@ pub fn is_readable(addr: *const u8, len: usize) -> bool {
     true
 }
 
+/// The committed, readable, non-guard region containing `addr` as
+/// `[start, end)`, or `None`. Lets a walk over many small objects (the UI
+/// tree) cache regions instead of querying per read; the caller owns how
+/// long a cached answer is trusted (one game-thread frame).
+pub fn readable_region(addr: *const u8) -> Option<(usize, usize)> {
+    const USER_MAX: usize = 0x0000_7FFF_FFFF_FFFF;
+    if addr.is_null() || addr as usize > USER_MAX {
+        return None;
+    }
+    let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: VirtualQuery only inspects page tables.
+    let got = unsafe {
+        VirtualQuery(
+            Some(addr as *const _),
+            &mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    if got == 0 || mbi.State != MEM_COMMIT {
+        return None;
+    }
+    let prot = mbi.Protect;
+    if prot == PAGE_NOACCESS || (prot & PAGE_GUARD) == PAGE_GUARD || prot.0 == 0 {
+        return None;
+    }
+    let start = mbi.BaseAddress as usize;
+    let end = start.checked_add(mbi.RegionSize)?;
+    (end > addr as usize).then_some((start, end))
+}
+
+/// Whether `len` bytes at `addr` lie in one committed, non-guard region
+/// whose protection allows writing (`PAGE_READWRITE` / `WRITECOPY` /
+/// their execute forms) — the probe before storing into a game object.
+pub fn is_writable(addr: *const u8, len: usize) -> bool {
+    use windows::Win32::System::Memory::{PAGE_EXECUTE_WRITECOPY, PAGE_READWRITE, PAGE_WRITECOPY};
+    const USER_MAX: usize = 0x0000_7FFF_FFFF_FFFF;
+    let start = addr as usize;
+    let Some(end) = start.checked_add(len) else {
+        return false;
+    };
+    if addr.is_null() || len == 0 || end > USER_MAX {
+        return false;
+    }
+    let mut mbi = MEMORY_BASIC_INFORMATION::default();
+    // SAFETY: VirtualQuery only inspects page tables.
+    let got = unsafe {
+        VirtualQuery(
+            Some(addr as *const _),
+            &mut mbi,
+            std::mem::size_of::<MEMORY_BASIC_INFORMATION>(),
+        )
+    };
+    if got == 0 || mbi.State != MEM_COMMIT || (mbi.Protect & PAGE_GUARD) == PAGE_GUARD {
+        return false;
+    }
+    let p = mbi.Protect.0 & 0xFF;
+    let writable = [
+        PAGE_READWRITE,
+        PAGE_WRITECOPY,
+        PAGE_EXECUTE_READWRITE,
+        PAGE_EXECUTE_WRITECOPY,
+    ]
+    .iter()
+    .any(|f| f.0 == p);
+    writable && (mbi.BaseAddress as usize).saturating_add(mbi.RegionSize) >= end
+}
+
 /// Allocate a zero-filled RWX memory block.
 pub unsafe fn alloc_zeroed(size: usize) -> *mut u8 {
     VirtualAlloc(None, size, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE) as *mut u8

@@ -373,6 +373,37 @@ fn adjust_window_for_target(
 
 // ── Public entry point (called from filter_hook tail) ───────────────────
 
+/// A touch selection (touch controls R50: the game's `find_nearest_valid`
+/// on the form's row grid, not the positional step this driver wraps)
+/// moved `container`'s cursor. The tapped row was visible, so it lies in
+/// the scroll window already; only the Mods-tab strip highlight, which the
+/// step path keeps in sync with "cursor on the tab row vs. on a mod row",
+/// needs the same update. No-op off the Mods tab or without overflow.
+pub fn after_touch_select(container: *mut u8) {
+    if !is_available() || container.is_null() {
+        return;
+    }
+    let Some(side) = custom_options::side_for_container(container) else {
+        return;
+    };
+    if active_tab_for_side(side) != 6 {
+        return;
+    }
+    let rows = custom_options::row_handles_for_tab(side, PageTag::Page6);
+    if rows.len() <= VIEWPORT_ROWS {
+        return;
+    }
+    let focus_idx = unsafe { read_focus_index(container) };
+    let vec_len = unsafe { read_row_count(container) };
+    let focused = if focus_idx >= 0 && (focus_idx as usize) < vec_len {
+        unsafe { read_row_ptr_at(container, focus_idx as usize) }
+    } else {
+        std::ptr::null_mut()
+    };
+    let on_mod_row = !focused.is_null() && rows.iter().any(|r| r.row_ptr == focused);
+    custom_options::filter_hook::set_tab_highlight(side, !on_mod_row);
+}
+
 /// Re-apply the scroll mask for `container`. Called from the filter_hook
 /// detour's Phase 3 tail (Mods tab only) to clip rows outside the scroll
 /// window after the native visibility pass has set +0xB8=1 on all Page6

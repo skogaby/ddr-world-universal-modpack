@@ -20,6 +20,16 @@ pub type EntriesCallback = Arc<dyn Fn() -> Vec<ModInfo> + Send + Sync>;
 /// payload is the new value, with a boolean encoded as `0`/`1`.
 pub type RowChangeCallback = Arc<dyn Fn(i32) + Send + Sync>;
 
+/// A row's own visibility predicate, evaluated at every tab rebuild (open,
+/// tab switch, edit, scene change while open) under the menu's state lock:
+/// it must be cheap and must not call into the mod menu.
+pub type VisibleIf = Arc<dyn Fn() -> bool + Send + Sync>;
+
+/// Fired once when an action row is activated (RIGHT, or a tap on its
+/// value text). Runs on the thread the menu input runs on (the game
+/// thread); no menu lock is held.
+pub type ActionCallback = Arc<dyn Fn() + Send + Sync>;
+
 /// Value type of a registered row.
 pub enum RowKind {
     /// On/off row.
@@ -43,6 +53,9 @@ pub enum RowKind {
         values: Vec<i32>,
         labels: Vec<String>,
     },
+    /// One-shot action (no value): fires its callback on RIGHT or a tap on
+    /// `text`, the value column's label.
+    Action { text: String },
 }
 
 /// One registered (contributed) row. `visible_when` holds the OWNING MOD id
@@ -65,6 +78,9 @@ pub struct MenuRow {
     /// contributed row (same owner) is shown and holds `value`. Set through
     /// [`set_row_show_when`]; `None` = always shown while the owner is on.
     pub show_when: Option<(String, i32)>,
+    /// `Some(pred)` — the row is omitted while `pred()` is false (see
+    /// [`VisibleIf`]); `None` = no condition of its own.
+    pub visible_if: Option<VisibleIf>,
     /// Change callback driving the owning mod.
     pub on_change: Option<RowChangeCallback>,
 }
@@ -133,6 +149,7 @@ pub fn register_scalar_row(spec: ScalarRowSpec) {
         indent: 1,
         visible_when: spec.parent_row_key.map(|p| (p, 1)),
         show_when: None,
+        visible_if: None,
         on_change: Some(spec.on_change),
     };
     insert_contributed(row);
@@ -156,7 +173,46 @@ pub fn register_enum_row(spec: EnumRowSpec) {
         indent: 1,
         visible_when: spec.parent_row_key.map(|p| (p, 1)),
         show_when: None,
+        visible_if: None,
         on_change: Some(spec.on_change),
+    };
+    insert_contributed(row);
+}
+
+/// Declarative spec for an action row: a one-shot command (no value) that
+/// fires `on_activate` on RIGHT or a tap on its value text `text`. LEFT,
+/// holds and the repeat thread never fire it.
+pub struct ActionRowSpec {
+    /// Stable row id (distinct from any registry mod id).
+    pub key: String,
+    pub label: String,
+    pub hint: String,
+    /// Owning mod id (`None` = ungrouped; see `ScalarRowSpec`).
+    pub parent_row_key: Option<String>,
+    /// The value column's text (e.g. `"INSERT"`).
+    pub text: String,
+    /// Shown only while this holds (`None` = always, with its owner).
+    pub visible_if: Option<VisibleIf>,
+    pub on_activate: ActionCallback,
+}
+
+/// Register an action row (idempotent by key, like the other kinds).
+pub fn register_action_row(spec: ActionRowSpec) {
+    let on_activate = spec.on_activate;
+    let row = MenuRow {
+        key: spec.key,
+        label: spec.label,
+        hint: spec.hint,
+        kind: RowKind::Action { text: spec.text },
+        indent: 1,
+        visible_when: spec.parent_row_key.map(|p| (p, 1)),
+        show_when: None,
+        visible_if: spec.visible_if,
+        on_change: Some(Arc::new(move |v| {
+            if v == super::model::ACTION_FIRE {
+                on_activate();
+            }
+        })),
     };
     insert_contributed(row);
 }
@@ -278,6 +334,7 @@ fn apply_row_value(kind: &mut RowKind, value: i32) {
                 *index = i;
             }
         }
+        RowKind::Action { .. } => {}
     }
 }
 

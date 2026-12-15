@@ -12,6 +12,12 @@
 //! scalar step, a repeat thread handles holds). The last tab and row are restored on the
 //! next open. Other mods check `is_open()` so their own widgets never climb over the menu.
 //!
+//! With `touch-controls` on, a 1 s hold in the top-left canvas corner toggles the menu too
+//! (the attributed side becomes the PLAYER SETTINGS default), and while open every touch,
+//! click and wheel belongs to the menu (`touch.rs`): tap a tab, a row, the side selector or a
+//! value half (step down / up; a boolean toggles), drag / wheel / scrollbar to scroll, tap
+//! outside, right-click or two-finger tap to close.
+//!
 //! ## Tabs (`model::TabId`)
 //!
 //! - **TOGGLE MODS** — one boolean per registry mod (except this one). A toggle runs the
@@ -27,8 +33,10 @@
 //!
 //! ## Contributed-row API (`rows.rs`, re-exported here)
 //!
-//! `register_scalar_row` / `register_enum_row` add a row owned by `parent_row_key` (the
-//! mod id); re-registration by key is idempotent. `set_row_show_when(child, parent, value)`
+//! `register_scalar_row` / `register_enum_row` / `register_action_row` add a row owned by
+//! `parent_row_key` (the mod id); re-registration by key is idempotent. An action row holds
+//! no value: RIGHT or a tap on its value text fires `on_activate` once (LEFT and holds never
+//! do), and its optional `visible_if` predicate omits it at every tab rebuild while false. `set_row_show_when(child, parent, value)`
 //! makes a row a child of another row of the same owner, shown only while the parent is
 //! shown and holds `value`. `remove_rows_for` drops a mod's rows from its `disable()`. The
 //! owning mod is authoritative: `on_change` fires first, then the store mirrors the value.
@@ -65,24 +73,31 @@
 //! - `chrome.rs` / `chrome_loader.rs` — pure chrome synthesis / the impure texture
 //!   pipeline and `overlay_menu` persistence.
 //! - `theme.rs` — pure theme table and id resolution.
+//! - `layout.rs` — pure canvas geometry shared by `render.rs` and the touch hit map.
+//! - `touch.rs` / `touch_map.rs` — operation by touch and mouse through `touch-controls`
+//!   (the glue / the pure hit map).
 //!
 //! RE: `docs/overlay_draw_research.md`, `docs/custom_shader_backgrounds_research.md`.
-//! Host tests: `scripts/validate_mod_menu.sh` (model, chrome, theme) and
+//! Host tests: `scripts/validate_mod_menu.sh` (model, chrome, theme, layout, touch_map) and
 //! `scripts/validate_overlay_draw.sh` (record encoders, shader layout).
 
 pub(crate) mod chrome;
 mod chrome_loader;
 mod input;
+mod layout;
 pub(crate) mod model;
 mod render;
 mod rows;
 mod tabs;
 pub(crate) mod theme;
+pub(crate) mod touch;
+mod touch_map;
 
 #[allow(unused_imports)]
 pub use rows::{
-    register_enum_row, register_scalar_row, remove_rows_for, set_row_show_when, EntriesCallback,
-    EnumRowSpec, MenuRow, RowChangeCallback, RowKind, ScalarRowSpec, ToggleCallback,
+    register_action_row, register_enum_row, register_scalar_row, remove_rows_for,
+    set_row_show_when, ActionCallback, ActionRowSpec, EntriesCallback, EnumRowSpec, MenuRow,
+    RowChangeCallback, RowKind, ScalarRowSpec, ToggleCallback, VisibleIf,
 };
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -149,6 +164,8 @@ pub struct ModMenuState {
     tab_widgets: Vec<TextWidget>,
     indicator_widget: Option<TextWidget>,
     cursor_widget: Option<TextWidget>,
+    /// The selected scalar / enum row's `<` / `>` (R83).
+    value_arrow_widgets: [Option<TextWidget>; 2],
     slots: Vec<Slot>,
     footer_desc_widget: Option<TextWidget>,
     footer_hints_widget: Option<TextWidget>,
@@ -190,6 +207,7 @@ pub static MOD_MENU_STATE: once_cell::sync::Lazy<Mutex<ModMenuState>> =
             tab_widgets: Vec::new(),
             indicator_widget: None,
             cursor_widget: None,
+            value_arrow_widgets: [None, None],
             slots: Vec::new(),
             footer_desc_widget: None,
             footer_hints_widget: None,
@@ -283,10 +301,12 @@ impl Mod for ModMenuMod {
             }
         }
 
+        ENABLED.store(true, Ordering::Release);
         log_info!("ModMenu: enabled");
     }
 
     fn disable(&mut self) {
+        ENABLED.store(false, Ordering::Release);
         close();
         let Ok(mut state) = MOD_MENU_STATE.lock() else {
             return;
@@ -314,6 +334,9 @@ static REFRESH_PENDING: AtomicBool = AtomicBool::new(false);
 /// Lock-free mirror of `ModMenuState.is_open` for the background feed
 /// (the emitter's hot path can't take the state mutex).
 static MENU_OPEN: AtomicBool = AtomicBool::new(false);
+/// The mod is enabled (gates the touch toggle; the pinpad gesture is only
+/// registered while enabled).
+static ENABLED: AtomicBool = AtomicBool::new(false);
 /// One-shot latch for the "open refused before the renderer is live" WARN.
 static OPEN_REFUSED_WARNED: AtomicBool = AtomicBool::new(false);
 
@@ -497,6 +520,13 @@ fn open() {
     });
 
     log_info!("ModMenu: opened");
+}
+
+/// Close the menu if it is open (an action row that hands control to a
+/// game screen closes it first). Any thread; must not be called while
+/// holding the menu's state lock.
+pub fn close_menu() {
+    close();
 }
 
 fn close() {

@@ -68,7 +68,7 @@ The Background Dancers mod can use dancers and stages ported from other DDR rele
 
 ### The Mod Menu
 
-Press **0 three times** on either pinpad to open the in-game mod menu. Navigate with the cabinet menu buttons, and use **1**/**3** to switch tabs:
+Press **0 three times** on either pinpad to open the in-game mod menu. Navigate with the cabinet menu buttons, and use **1**/**3** to switch tabs (with [Touch Controls](#touch-controls) on you can also hold either top corner of the screen for a second to open it, and tap through it):
 
 - **MODS** — Turn any mod on or off, live during runtime (for the most part; a handful will require reboots)
 - **GLOBAL SETTINGS** — Cabinet-wide settings that affect all players on the machine (timing offsets, FPS target, restart delay, things like that)
@@ -195,7 +195,7 @@ In fullscreen the size must be one your display supports (otherwise the game sta
 | **Timing Offsets** | Cabinet-wide sound/input/render/bomb offsets, live-editable, with one-song auto-calibration. |
 | **Per-Song Judgement Offsets** | Per-song, per-player judgement offsets that follow the song wheel; community pre-seed included. |
 | **Quick Restart / Fail** | Pinpad 1 = instant in-place restart (optional countdown); 3 = instant fail to song select. |
-| **Quick Logout** | Triple-9 at song select ends the session through the game's normal logout flow. |
+| **Quick Logout** | Triple-9 at song select (or Touch Controls' **End Session** mod-menu row) ends the session through the game's normal logout flow. |
 | **2-Player BPL Mode** | The in-shop battle HUD (per-player score boards, score-ratio gauges, live 1st/2nd rank badges, point margin) in ordinary local 2-player versus play — including versus-bot sessions. Display-only. |
 | **Classic Difficulty Adjustment** | Double-tap pad UP/DOWN at song select to raise/lower difficulty, like every DDR before World. |
 | **Premium Free** | Unlimited stages per credit (per-player toggle). |
@@ -234,6 +234,7 @@ In fullscreen the size must be one your display supports (otherwise the game sta
 | **Background Movie Sync** | Keeps music videos in sync across restarts, scrubs, and loops (always on; can only improve on stock). |
 | **Non-Native OS Support** | Keeps the game stable under CrossOver/Wine (background-movie handling). |
 | **SMX Hardware and Touchscreen Overlay** | Native StepManiaX Dedicated Cabinet support: pads as input, DDR lights on the pads and cabinet, and a touchscreen overlay (menu buttons, pinpad, card-in). See below. |
+| **Touch Controls** | Play the game's own screens with a touchscreen or mouse: tap to advance, language and mode select, tap / drag / flick the music wheel, difficulties and folders, the options menu, filter, sort and stage skip, dan break time, the payment window (tap an option, tap it again to buy), the results tabs, swipe and double-tap gestures and a training A / B pad during a song, the mod menu by touch (hold a top corner), an on-screen pinpad with INSERT CARD per player (hold a bottom corner), e-amusement entry (login cards, PIN, dancer name, region, agreement) and the operator (TEST) menu's arrows (both styled like the SMX touch overlay) and its rows. Cabinet buttons keep working. Off by default; see [Touch Controls](#touch-controls). |
 
 ## Your Scores Are Safe
 
@@ -274,6 +275,7 @@ Everything else lives in the single `mod-config.json` in the game folder (includ
 | `shader_fixes` | Arrow anti-aliasing toggle (`anti_aliasing`, also editable in the mod menu, next launch). The scene-shader variants Background Dancers uses are synthesized whenever both mods are on; the lighting knobs live under `background_dancers` |
 | `overlay_menu` | Mod-menu theme/opacity (managed by the APPEARANCE tab) |
 | `smx_hardware` | SMX cabinet support: card ids, overlay opacity/scale, light toggles, pad style (most also editable in the mod menu) |
+| `touch_controls` | Touch Controls: the eight mod-menu settings plus operator-only gesture thresholds, touch-pad options (`p1card` / `p2card`, `pin_pad_shuffle`, `pad_arrows`), the coin / service / test-menu rows (`operator_actions`) and diagnostics (`log_input`, `debug_outlines`, `debug_tap_log`, `afp_inspector`) — see [Touch Controls](#touch-controls) |
 
 All keys are optional; missing keys use sensible defaults.
 
@@ -303,6 +305,126 @@ Setup notes:
   menu's **SMX HARDWARE** section (GLOBAL SETTINGS tab).
 - SMX hardware is not required to enable the mod, if you simply want a touchscreen
   overlay experience. The touchscreen overlay still functions without SMX hardware.
+- The overlay works with [Touch Controls](#touch-controls) on or off. With both on, a
+  touch on an overlay button belongs to the overlay; every other touch drives the game's
+  own screens. The HIDE OVERLAY buttons cover part of the mod-menu corners, so while the
+  overlay is shown start the corner hold in the very corner, above that button. Touch
+  Controls' own touch pad stays hidden for a player whose overlay is shown.
+
+## Touch Controls
+
+The **Touch Controls** mod lets you play the game's own menus with a touchscreen or a
+mouse: tap a song to select it, drag the music wheel with your finger, tap a difficulty,
+swipe to restart a song. There is no extra on-screen layer (apart from a few buttons the
+game has no touch equivalent for: the versus results' CONTINUE, the
+per-player touch pad and the operator menu's arrows) — your touches drive the game's real UI, and the **cabinet buttons keep working exactly as before** on every
+screen. It is **off by default**: turn on **Touch Controls** on the mod menu's **MODS**
+tab (it starts working immediately). Its settings appear under **TOUCH CONTROLS** on the
+GLOBAL SETTINGS tab while it is on.
+
+**Supported devices**
+
+- **Touchscreens and pens on Windows 8 and later** (Windows' pointer input), and
+  touchscreens on **Windows 7** (Windows touch messages). Windows' own touch visuals
+  (press-and-hold circles, tap feedback) are turned off for the game window.
+- **Touch frames that report as a mouse** — IR frames, the SMX cabinet's screen, and every
+  touchscreen under CrossOver/Wine. Turn on **Mouse Is a Touchscreen** so the mouse gets
+  the touch frame's tolerance for a jittery finger (it is on by default when the
+  `smx-hardware` mod is enabled).
+- **A plain mouse or trackpad**, also under CrossOver on macOS / Linux: click = tap, the
+  scroll wheel and two-finger trackpad scrolling scroll lists, right click = back.
+- Two-finger gestures need a touchscreen that reports more than one finger.
+
+**What you can do**
+
+| Screen | Touch / mouse |
+|--------|---------------|
+| Attract loop, title, how-to-play, final results, game over | Tap anywhere = START. |
+| Language select | Tap a language to light it at once (with its voice); tap it again — or double tap — to choose it. |
+| Mode select | Tap SOLO / DUO / … to focus it, tap it again (or double tap) to start. With one player entered, a tap on either half decides for that player; with nobody entered, the half you tap begins. When battle is available, tap the "change to battle" / "change to normal" hint to switch pages. |
+| Payment (after the mode is decided) | Tap a play option to move your cursor to it at once (options you can't pay for stay skipped, as with the buttons); **tap it again to pay / start with it**. As a money safeguard a tap only buys once your cursor is already on that option (and has been for a moment), so a quick double tap on an option only selects it. "Return": tap it, tap it again to go back. On the PASELI receipt, tap your half to close it. Each player uses their own window. |
+| e-amusement entry | Each player's window answers touches on its own half of the screen. Tap a login card (guest / 2D code / e-pass) to light it, tap it again (or double tap) to choose it; on older builds without the cards, tap your half = play as guest. While the game waits for your e-pass or a 2D-code scan, a **two-finger tap** or right click cancels. New pass: tap SIGN UP or TRANSFER to light it, tap it again to choose. Agreement: tap YES or NO to light it, tap the lit one to answer (a tap elsewhere never answers). Every other entry window (a side that has not entered, popups, saves, errors, guides) = tap your half for START — at most one START every half second, so taps do not pile up behind network waits. |
+| Results detail | Tap anywhere = START (skips the count-up, the pop-up windows, and finally closes). On the tabs: tap a tab's title to jump to it, tap the arrows or swipe for the next / previous tab — the content follows your finger, so **swipe left = next tab**, swipe right = previous — swipe up / down to scroll it; tap the e-amusement "send" mark = pinpad 1, the graph = pinpad 5 (graph type). With two players each acts on their own half only, a tap on empty space in the tabs does nothing, and a **CONTINUE** button at the bottom centre closes both results. |
+| Song select — music wheel | Tap a song, folder header, Filter / Sort, Menu, Random… to move the cursor to it; tap the selected one again to choose it (a double tap does both). Drag the wheel and it follows your finger pixel by pixel; flick it to coast and it settles on a song. Mouse wheel / trackpad scroll moves a row per notch. Press and hold a song = the options menu (like holding START). Tap the sort strip under the wheel = next sort (pinpad 3). Right click or a **two-finger tap** = back (pinpad 7). |
+| Song select — difficulty window | Tap a player's difficulty to step to it; tap the current one to get ready. Drag, flick or scroll a player's list to step through it. Tap the "options" item below the list = the options menu (pinpad 9), "back" = back (pinpad 7). |
+| Song select — folder window | Tap a folder to move to it, tap it again to open it; drag the carousel (it follows your finger), flick or scroll it (vertical or horizontal). On a folder's confirmation dialog: tap YES or NO to answer (or swipe left / right to choose, tap elsewhere to confirm). |
+| Song select — the side panel | Tap a ten-key legend key = that pinpad key (filter, options, sort, …). Tap the panel's record block at the top (or the empty item) = pinpad 1, which switches the side item — the way to the legend; tap the rival item = pinpad 0 (next rival). |
+| Song select — Galaxy Brave and dan folders | Galaxy Brave: tap a trial card to select it, tap it again to open the trial; tap a trial icon to move to it, tap the current icon (or the card) to choose. Dan: tap a course in the list to move to it, tap the current one to choose; on the dan entrance tap CHALLENGE, BACK or OPTION. These folders have no Back card, so a **BACK** button at the top of the wheel goes back (pinpad 7; it also closes an open trial). The dan folder needs a 20260721 or newer build. |
+| Options menu (song select, dan break time) | Tap a row to select it; tap the right / left part of its value to step it up / down (a value tap on another row selects and steps); tap a tab's title to jump straight to it (if the tab titles can't be read, a tap on the tab strip goes to the next tab); drag or scroll to move through rows (the MODS tab's list follows). Tap outside, right click or two-finger tap closes it. In versus each player uses their own form. |
+| Filter | Tap a category to put the focus on its items, tap items to toggle them; tap another category to go back to the category list; "return", "deselect all" and the group reset work by tap. The cabinet buttons see exactly the same focus and cursor afterwards. |
+| Stage skip ("Skip" card) | Tap the left / right half of the stepper, skip, or cancel; tap outside to close. |
+| Dan break time | Tap = continue (START); press and hold = the options menu. With the options open, taps act on the rows and a tap outside closes the panel. |
+| During a song | Swipe left = Quick Restart, swipe right = Quick Fail (with **Quick Restart / Fail** on). Double tap the right half = fast-forward, the left half = rewind (with **Training Mode** on). With **Training Mode** on, **hold a bottom corner for one second** = show / hide a small A / RESET / B pad beside it (pinpad 4 / 5 / 6: A / B set the loop's start / end, RESET clears them; needs LOOP SONG, as on the pinpad); it hides when the song ends. Lane cover swipes are opt-in (Lane Cover Gestures, below). Nothing else reacts to touch during a song, so a stray palm cannot change the song. |
+| Any screen | **Hold either top corner for one second** = open / close the mod menu (like 0-0-0). |
+| Any screen but a song | **Hold the bottom-left (P1) or bottom-right (P2) corner for one second** = show / hide that player's **touch pad**: the SMX touch overlay's pinpad — the same keys, size and place in that player's top corner, at the overlay's scale and opacity (**SMX HARDWARE** settings; the [SMX overlay](#smx-hardware)'s art comes from `data_mods/smx_hardware/`, without it plain keys are drawn) — 0–9, 00 and the blank key (the pinpad, so pinpad shortcuts work everywhere), and its INSERT CARD button (when a card id is set, below). On the PIN screen the pad appears by itself for the player entering a PIN, with CLEAR and CANCEL below the keys instead of INSERT CARD (the pad does not move); the corner hold hides it for that PIN entry. Tap your card number on the PIN screen to show the whole number (START). The corner hold itself never counts as a tap. |
+| New e-amusement profile | Dancer name: tap a key to type it (BACK erases, the decide key finishes); on the notice before the keyboard, tap your half to continue. Region: tap a region to select it, tap it again to confirm; swipe left / right (or tap the page arrows) for the next / previous page. |
+| Operator (TEST) menu | The SMX touch overlay's menu buttons (both bottom corners, same art, size and scale) press the buttons the menu reads, from either corner: UP / DOWN / START = player 1's (move the cursor, execute), LEFT / RIGHT = player 2's (the menu changes values only with player 2's LEFT / RIGHT) — so the menu moves and changes exactly as with the cabinet buttons. The menu's own rows are tappable too: tap a row to move the cursor there, tap the highlighted row again to execute it (an option's value still changes with the LEFT / RIGHT buttons); greyed-out rows and YES / NO prompts behave like the buttons would (tap NO / YES to choose, tap the chosen one to confirm). Screens without a plain list (virtual coin, shop name, the hardware checks) keep the buttons only. Nothing else on the screen reacts to touch there, and the corner holds and touch pads are off; ENTER takes one press every half second. Works on any screen the menu opens from (TEST is the cabinet's own button, or the mod menu's **Open Test Menu** row with `operator_actions` on), also on a 4:3 screen where the menu is letterboxed. |
+| Mod menu (while open) | Tap a tab, a row, or the player selector; tap anywhere on an ON/OFF row to toggle it; the selected number / choice row shows `<` and `>` around its value — tap them to step it down / up (choices wrap round, numbers stop at their ends), tap a choice's value to go to the next one; drag, scroll, or use the scrollbar to scroll. Tap outside the menu, right click, two-finger tap or the corner hold closes it. While the menu is open, touch goes only to the menu. |
+
+**Touch pad privacy.** While a touch pad is shown (and for a second after) nothing is
+logged with a position or a key, there are no ripples or highlights, and a key press
+flashes the whole pad rather than the key. The pad sits beside its corner, inside the part
+of the screen a 4:3 monitor shows, and moves up if it would cover the PIN boxes.
+
+A ripple marks every tap and the item under your finger is highlighted while you press;
+a small cursor shows where a mouse is pointing (it hides after a few seconds idle, and
+never shows while **Mouse Is a Touchscreen** is on). Neither appears during a song or
+on the PIN entry screen.
+
+**Settings** (mod menu, GLOBAL SETTINGS → TOUCH CONTROLS; saved in the `touch_controls`
+section of `mod-config.json`):
+
+| Row | Key | Default | What it does |
+|-----|-----|---------|--------------|
+| Touch Feedback | `feedback` | ON | Ripples and press highlights. |
+| Mouse Cursor | `cursor` | ON | The software cursor while a mouse is used. |
+| Right-click = Back | `right_click_back` | ON | Right click = back at song select (the two-finger tap always goes back). |
+| Mouse Is a Touchscreen | `mouse_is_touchscreen` | ON with `smx-hardware`, else OFF | Give the mouse the touch slop and lift grace (for touch frames that report as a mouse). |
+| Lift Grace | `lift_grace_ms` | 150 | Milliseconds a lifted finger may come back and still count as the same touch (IR frame flutter). Shared with the SMX overlay's Touch Debounce row. |
+| Mouse Lift Grace | `mouse_lift_grace_ms` | 0 | The same for a mouse that is not treated as a touchscreen. |
+| Gameplay Gestures | `gameplay_gestures` | ON | The swipes and double taps during a song. |
+| Lane Cover Gestures | `gameplay_lane_gestures` | OFF | During a song: swipe up / down = lane cover up / down, two-finger tap (or right click) = show / hide the cover (the cabinet's UP / DOWN / START, so it only acts when a lane cover is set). |
+| End Session | — | (song select) | Shown at song select while a session is active and **Quick Logout** is on: tap END (or press RIGHT) to end the session right away (total results, save, logout — the same as triple-9). Closes the mod menu. |
+| Insert Coin / Service Credit / Open Test Menu | `operator_actions` (operator key) | hidden | For a cabinet without buttons: tap INSERT = one coin, ADD = one service credit, OPEN = closes the mod menu and opens the test menu (the TEST button). Shown only when the operator sets `"operator_actions": true`, never inside the test menu, and not on the 20250805 ark (no seam; one line in `log.txt`). |
+
+The mod rewrites the eight keys above whenever a row changes (the action rows hold no
+value). Operator-only keys are read but
+never written (add them by hand): `tap_slop_px` (20 — how far a finger may move and still
+tap), `mouse_slop_px` (8), `long_press_ms` (500), `fling_min_px_s` (800 — the slowest
+release that still coasts), `wheel_rows_per_notch` (1), `log_input` (false), the touch
+pad's `p1card` / `p2card` (the card ids INSERT CARD uses, 16 hex digits like
+`smx_hardware.p1card`, which is used when these are missing; no id = no INSERT CARD),
+`pin_pad_shuffle` (false — shuffle the digits for every PIN entry), `pad_arrows` (false —
+add UP / DOWN / LEFT / RIGHT / START buttons to each pad, for screens touch does not cover
+yet), `operator_actions` (false — the coin / service / test-menu rows above), and the
+diagnostics `debug_outlines`, `debug_tap_log` and `afp_inspector` (all false,
+below). The
+graces and slops are tuned for the SMX frame provisionally and may change once more
+cabinets have been measured.
+
+**Diagnostics for modders** (operator keys, `log.txt`): `debug_outlines` outlines every
+tappable rectangle the game reports; `debug_tap_log` logs what each tap hit; and
+`afp_inspector` logs, for every tap, the Flash clip path under it (for example
+`/_level0/choice_usr/item_03_usr`) with the layer it belongs to — the tool for finding
+clip names. The inspector only works with the game's original `libafp-win64.dll`; with any
+other AFP runtime it logs one line at start and does nothing. On the PIN entry screen and
+while a touch pad is shown nothing is outlined and the logs read `redacted` instead of
+positions or names.
+
+**Diagnosing a touchscreen:** set `"log_input": true` (or start the game with the
+environment variable `DDR_TOUCH_PROBE=1`, which also works with Touch Controls off and
+only the SMX overlay on). `log.txt` then lists the screen's device class and maximum
+contacts, the DPI, every touch/pen/mouse message the game window receives and how the
+modpack recognised it (positions are hidden on the PIN entry screen). Attach that log when
+reporting a touchscreen that misbehaves; turn it off afterwards.
+
+**Windows edge swipes:** a swipe in from the screen's edge opens Windows' own panels
+(Action Center, task view), and no application can turn that off for its window. On a
+touch cabinet disable it machine-wide with the **Allow edge swipe** policy (Group Policy:
+Computer Configuration → Administrative Templates → Windows Components → Edge UI → Allow
+edge swipe = Disabled; or the registry value
+`HKLM\SOFTWARE\Policies\Microsoft\Windows\EdgeUI` `AllowEdgeSwipe` = DWORD `0`), or run
+the cabinet in kiosk / assigned-access mode.
 
 ## Playing on macOS / Linux (CrossOver/Wine)
 

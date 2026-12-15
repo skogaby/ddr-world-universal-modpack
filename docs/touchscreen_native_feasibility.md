@@ -1,5 +1,11 @@
 # Touchscreen-Native UI — Feasibility & Strategy Research
 
+> **Superseded by `docs/touchscreen_native_research.md`** (2026-12-14, based on
+> the 20260915 decompilation and a seven-build sweep). Several mechanism-level
+> claims below are wrong — notably the `InputEvent` "response map" and x/y
+> reading, the VirtualButton offsets, and the song-wheel structure. See §3 of
+> the new note for the correction list. Kept for history.
+
 Research record for the question: **can DDR World's own UI be made touch-native** —
 touch the game's on-screen elements directly (tap a song jacket, drag the wheel,
 tap menu rows), rather than overlaying emulated cabinet buttons (the existing

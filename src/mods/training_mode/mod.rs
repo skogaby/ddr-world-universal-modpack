@@ -158,6 +158,13 @@ const MIRRORED_OPTIONS: [&str; 4] = [
 /// Whether the mod enabled successfully this boot (readiness gate passed).
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
+/// Whether pinpad 7 / 9 currently scrub during gameplay: the mod is enabled
+/// and its pinpad gesture surface is live. Read by `touch_controls`'
+/// gameplay gestures.
+pub fn is_enabled() -> bool {
+    ACTIVE.load(Ordering::Acquire) && bounds::GESTURES_ACTIVE.load(Ordering::Acquire)
+}
+
 /// SONG START TIME row change callback: store the side's atomic, nudge
 /// the END row up if the edit closed the play window below `MIN_SECTION`
 /// (R2 amendment — the sibling write is SILENT: no callback dispatch, no
