@@ -1,8 +1,8 @@
 //! The touch-controls router (design §4.3 "Router", R13, R14, R36).
 //!
-//! A `touch_input` consumer at priority [`PRIORITY`] — after the SMX
-//! overlay, which claims its button presses on Down, so a contact the
-//! overlay owns never arrives here. Per event, in order:
+//! A `touch_input` consumer at priority [`PRIORITY`] (the SMX touch
+//! overlay that used to claim contacts ahead of it is retired, R100). Per
+//! event, in order:
 //!
 //! 0. **Hot corners (R33, R70, R71):** [`corner::CornerHold`] observes
 //!    every event that reaches the router, in every scene (incl. gameplay
@@ -31,7 +31,7 @@
 //!    behind the open menu leaves the menu's contacts live.
 //!    **While the ark's operator (TEST) menu runs** (any scene, polled per
 //!    frame from `services::cabinet`) only its touch buttons
-//!    ([`Operator`], R68 / R84: the SMX menu-button clusters), the menu's
+//!    ([`Operator`], R68 / R84: the SMX-style menu-button clusters), the menu's
 //!    rows (R85) and its button hint lines (R91; a contact off the buttons
 //!    that begins on a row or a hint) act: a
 //!    contact that begins on one presses it on its Tap, every other touch is
@@ -46,8 +46,8 @@
 //!    the controllers' state, the frame's queued commands and every queued
 //!    `input_manager` menu press. Later events of a contact that began
 //!    before the change (a Tap is only emitted one lift grace after the
-//!    finger left) are ignored here. `touch_input::cancel_all` is not
-//!    used: it would also release contacts the SMX overlay owns.
+//!    finger left) are ignored here (`touch_input::cancel_all` is not
+//!    used: it would end other consumers' contacts too).
 //! 4. The touch pads' widgets (private, R41) and the training pad's come
 //!    after the controller's in the frame's widget list, so they win the hit
 //!    test; a pad tap goes to [`pad::Pad::on_widget`] /
@@ -118,7 +118,7 @@ const _: () = assert!(gates::GAMEPLAY == scene::GAMEPLAY);
 // The SD crop's visible columns, as the pad layout assumes them.
 const _: () = assert!(pad_logic::SAFE_X.0 == 160.0 && pad_logic::SAFE_X.1 == 1120.0);
 
-/// After the SMX overlay (0), design R36.
+/// Design R36 (priority 0 was the retired SMX overlay's).
 pub const PRIORITY: i32 = 100;
 /// Contacts tracked at once (touch_input tracks 16).
 const MAX_CONTACTS: usize = 16;
@@ -827,7 +827,7 @@ fn frame(st: &mut RouterState) -> Option<usize> {
         }
         Gate::Operator => {
             st.widgets.clear();
-            let (scale, _) = st.pad.smx_look();
+            let (scale, _) = Pad::look();
             st.operator.widgets(scale, &mut st.widgets);
             let RouterState {
                 operator, queue, ..

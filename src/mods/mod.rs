@@ -4,9 +4,11 @@
 //! Layout:
 //! - `mod_trait.rs` — the `Mod` trait (`id` / `name` / `init` / `enable` /
 //!   `disable` / `is_active`, optional `early_apply`), `ModRegistry` (the
-//!   config-gated enable pass and the `requested` vs `enabled` bookkeeping),
-//!   `DEFAULT_OFF_MODS` (mods that default OFF when absent from the config
-//!   `mods` map) and `LATE_BINDING_MODS` (enabled after every other mod).
+//!   config-gated enable pass and the `requested` vs `enabled` bookkeeping)
+//!   and `LATE_BINDING_MODS` (enabled after every other mod).
+//! - `mod_toggles.rs` (pure) — the config toggle rule: `DEFAULT_OFF_MODS`
+//!   (mods that default OFF when absent from the config `mods` map) and
+//!   `FORCED_DEPENDENCIES` (an enabled owner forces its dependency on).
 //! - `config.rs` — the whole `mod-config.json` schema, its boot-time load and
 //!   the section writers.
 //! - `mod_menu/` — the in-game overlay menu (MODS / GLOBAL SETTINGS / PLAYER
@@ -37,6 +39,7 @@ pub mod gameplay_timing_fixes;
 pub mod hide_bottom_text;
 pub mod improved_song_title_sorting;
 pub mod mod_menu;
+pub mod mod_toggles;
 pub mod mod_trait;
 pub mod movie_size_customization;
 pub mod multiplayer_bot;

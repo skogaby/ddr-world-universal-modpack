@@ -10,24 +10,23 @@
 //! a card id, 0–9, 00 and the blank decimal key (pinpad 11, as the SMX
 //! overlay sends it) always; CLEAR (LEFT) and CANCEL (START + RIGHT on one
 //! poll) on the side's PIN step only; U / D / L / R / START behind the
-//! operator's `pad_arrows` key.
+//! "Pad Arrows" setting (`pad_arrows`).
 //!
-//! **Layout (R80 / R92).** The SMX overlay's own button model
-//! ([`super::smx_layout`], `smx_hardware::overlay_model` — shared, not
-//! copied), one column stack at the SMX overlay scale (about the same
-//! top-corner anchors): HIDE OVERLAY and INSERT CARD on that side's SMX
+//! **Layout (R80 / R92 / R100).** The retired SMX touch overlay's button
+//! model ([`super::pad_model`], moved here unchanged), one column stack at
+//! the "Pad Scale" setting (about the same top-corner anchors): HIDE OVERLAY and INSERT CARD on that side's SMX
 //! toggle / card rects, the keypad on its SMX pinpad rects — so with a card
 //! the touch pad is the SMX overlay, key for key. Without a card the pinpad
 //! moves up into the card's slot (the SMX overlay keeps the gap; the pad
 //! never shows one). A PIN step never moves anything: CLEAR and CANCEL
 //! continue the stack downward, card-sized on the column, one stack gap
-//! apart (with the operator's arrows on and a card, CANCEL meets the
+//! apart (with the arrows on and a card, CANCEL meets the
 //! menu-nav cluster above ~145 % scale). Every gap of the column is the SMX
 //! stack gap. The arrow cluster sits on the SMX menu-nav centres
 //! (bottom-corner anchored; the diamonds as [`ARROW_CELL`] squares).
 //!
 //! **Show / hide.** Visible = pads allowed in this scene (not gameplay) and
-//! the side not suppressed (its SMX overlay pinpad shown, or a bot side)
+//! the side not suppressed (a bot side)
 //! and (toggled on, or on a PIN step the player did not dismiss). A toggle
 //! hides a shown pad (dismissing the PIN step's auto-show for that visit)
 //! and shows a hidden one; a PIN visit that ends forgets its dismissal.
@@ -35,10 +34,10 @@
 //! **Privacy.** The pad's widgets are private; the redaction lasts
 //! [`PRIVACY_TAIL_MS`] after the last pad hid ([`PadState::private`]).
 //!
-//! Pure and `crate::`-free (`scripts/validate_touch_controls.sh` mounts the
-//! SMX model as `touch_controls::smx_layout`).
+//! Pure and `crate::`-free (`scripts/validate_touch_controls.sh` mounts it
+//! with `pad_model`).
 
-use super::smx_layout::{self as smx, ButtonKind};
+use super::pad_model::{self as smx, ButtonKind};
 use super::widgets_logic::Rect;
 
 /// Pad widget ids: `PAD_ID_BASE + side * 0x100 + key code` (controllers
@@ -48,7 +47,7 @@ pub const PAD_ID_BASE: u32 = 0x1000;
 /// diamonds are 50 px squares turned 45°, so 44 px cells keep the cluster's
 /// keys apart).
 pub const ARROW_CELL: f32 = 44.0;
-/// The SMX overlay scale range (percent) and its default.
+/// The pad scale range (percent) and its default (= `settings`').
 pub const SCALE_PCT_RANGE: (i32, i32) = (50, 150);
 pub const DEFAULT_SCALE_PCT: i32 = 100;
 /// The canvas columns visible at the SD 4:3 crop.
@@ -200,7 +199,7 @@ pub fn digit_order(seed: Option<u64>) -> [u8; 10] {
     d
 }
 
-/// The SMX overlay scale factor of a percent (clamped as the overlay does).
+/// The pad scale factor of a percent (clamped to [`SCALE_PCT_RANGE`]).
 pub fn scale_of_pct(pct: i32) -> f32 {
     pct.clamp(SCALE_PCT_RANGE.0, SCALE_PCT_RANGE.1) as f32 / 100.0
 }
@@ -217,7 +216,7 @@ pub struct PadView {
     pub arrows: bool,
     /// The digits' cell order ([`digit_order`]).
     pub digits: [u8; 10],
-    /// The SMX overlay scale ([`scale_of_pct`]).
+    /// The pad scale ([`scale_of_pct`]).
     pub scale: f32,
 }
 
@@ -337,7 +336,7 @@ pub struct PadInputs {
     pub allowed: bool,
     /// The side's entry window is on a PIN step.
     pub pin: [bool; 2],
-    /// The side's SMX overlay pinpad is shown, or the side is a bot.
+    /// The side is a bot (never shows a pad).
     pub suppressed: [bool; 2],
 }
 
@@ -650,6 +649,9 @@ mod tests {
         let h = at(&l, PadKey::Hide);
         assert!(((h.2 - h.0) - 120.0).abs() < 1e-3 && ((h.3 - h.1) - 30.0).abs() < 1e-3);
         assert_eq!(scale_of_pct(10), 0.5);
+        // The settings' "Pad Scale" range and default are the layout's.
+        assert_eq!(SCALE_PCT_RANGE, super::super::settings::PAD_SCALE_RANGE);
+        assert_eq!(DEFAULT_SCALE_PCT, super::super::settings::DEFAULT_PAD_SCALE);
         assert_eq!(scale_of_pct(400), 1.5);
     }
 
@@ -925,9 +927,9 @@ mod tests {
         let gameplay = inp(false, [false; 2], [false; 2]);
         assert_eq!(s.update(&gameplay, 64), [false, false]);
         assert_eq!(s.update(&none, 80), [false, true]);
-        // The SMX pinpad of that side suppresses ours.
-        let smx = inp(true, [false; 2], [false, true]);
-        assert_eq!(s.update(&smx, 96), [false, false]);
+        // A suppressed (bot) side shows nothing.
+        let bot = inp(true, [false; 2], [false, true]);
+        assert_eq!(s.update(&bot, 96), [false, false]);
         assert!(!s.toggle(9, &none));
     }
 
@@ -960,9 +962,9 @@ mod tests {
         d.toggle(0, &p1_pin);
         assert!(d.toggle(0, &p1_pin));
         assert_eq!(d.update(&p1_pin, 10), [true, false]);
-        // Suppressed while the SMX pinpad shows.
-        let smx = inp(true, [true, false], [true, false]);
-        assert_eq!(PadState::new().update(&smx, 0), [false, false]);
+        // A suppressed (bot) side never auto-shows.
+        let bot = inp(true, [true, false], [true, false]);
+        assert_eq!(PadState::new().update(&bot, 0), [false, false]);
     }
 
     #[test]

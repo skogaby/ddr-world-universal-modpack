@@ -1,7 +1,7 @@
 //! The operator (TEST) menu (design R68 / R84 / R85, E11; sweep G-P1-9):
 //! while the ark's test menu runs — `services::cabinet::test_menu_active`,
-//! in any scene — the SMX overlay's menu-button cluster (both sides, its
-//! art, size and placement at the SMX overlay scale) presses P1 UP / DOWN /
+//! in any scene — the SMX-style menu-button cluster (both sides, the
+//! retired SMX overlay's art, size and placement at the pad scale) presses P1 UP / DOWN /
 //! START and P2 LEFT / RIGHT from either cluster (the ark menu's cursor /
 //! ENTER and its only value change — `OperatorKey::press_side`), and the
 //! menu's rows are tap targets. The router routes nothing else meanwhile
@@ -158,7 +158,7 @@ impl Operator {
         logic::decode_id(id).is_some()
     }
 
-    /// Declare this frame's widgets at SMX overlay scale `scale` (nothing
+    /// Declare this frame's widgets at pad scale `scale` (nothing
     /// before the window is mapped).
     pub fn widgets(&self, scale: f32, out: &mut WidgetList) {
         let Some(map) = touch_input::canvas_map() else {

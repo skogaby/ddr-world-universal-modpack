@@ -1,12 +1,13 @@
 # Progress: Touch Controls
 
 Updated: 2026-12-15
-Status: Step 29 of 29 done (uncommitted); Step 99 (the final playtest) next
-NEXT ACTION: Step 99 — the final live playtest (`implementation/plan.md` Step 99); include the
-Step 29 checklist below (versus / doubles / HIDDEN+SUDDEN+ / reverse lane drags were not live).
+Status: Step 30 of 30 done (uncommitted); all plan steps ticked
+NEXT ACTION: maintainer — the SMX cabinet check below ("Step 30 SMX cabinet check"), then
+commit (Step 30's renames / deletions are already staged by `git mv` / `git rm`; the rest is
+unstaged) and regenerate `.agents/summary/` (it still describes the SMX overlay).
 Resume protocol: read this file, then `implementation/plan.md` (checklist +
-step), `design/detailed-design.md` (approved incl. Amendments 1–6) and
-`idea-honing.md` (D1–D34, E1–E13). Background research:
+step), `design/detailed-design.md` (approved incl. Amendments 1–7) and
+`idea-honing.md` (D1–D54, E1–E13). Background research:
 `docs/touchscreen_native_research.md`.
 
 ## Done
@@ -500,6 +501,53 @@ step), `design/detailed-design.md` (approved incl. Amendments 1–6) and
   +12 / +16). Tasks `.agents/tasks/2026-12-14-touchscreen-native/step29/`, records
   `.agents/scratchpad/2026-12-14-touchscreen-native/{direct-tab-jump,lane-cover-drag}/`.
 
+- Step 30 retire the SMX touch overlay; SMX forces touch-controls on (Amendment 7, R100 / R101;
+  uncommitted): pure `src/mods/mod_toggles.rs` (`DEFAULT_OFF_MODS`, `FORCED_DEPENDENCIES` +
+  `("smx-hardware", "touch-controls")`, `boot_intent`; mounted in `validate_mod_menu.sh`); a
+  forced boot enable keeps the mod's own intent (`requested`), so a menu toggle no longer
+  persists a forced ON. `smx_hardware/{overlay,touch}.rs` deleted; `overlay_model.rs` →
+  `touch_controls/pad_model.rs`, `overlay_atlas.rs` → `touch_controls/pad_atlas.rs`,
+  `gen_smx_overlay_atlas.py` → `gen_touch_pad_atlas.py`, PNG →
+  `data_mods/touch_controls/touch_pad_atlas.png` (byte-identical, sha1 f0568524…). Settings: DLL
+  keys + `pad_scale` / `pad_opacity` / `pad_arrows` (rows Pad Scale / Pad Opacity / Pad Arrows,
+  live through `pad::set_look`), `SmxLegacy` / `load_migrating` (absent → old `overlay_scale` /
+  `overlay_opacity` / `touch_debounce_ms`), `migrates` → one section write at enable.
+  `smx_hardware`: rows Pad Lights / Cabinet Lights / Pad Style, writer without overlay keys,
+  panel-only provider, a never-claiming `touch_input` consumer (keeps the subclass + close path).
+  `input_manager::inject_slot` = 4 panel slots (menu / pinpad provider reads removed). Shipped
+  `mod-config.json` lost the overlay keys. README, `docs/smx_hardware_research.md`, `AGENTS.md`
+  (mod_toggles pointer), module docs. Harnesses touch 458, mod menu 65, custom_resolution 24,
+  fps_unlock 16, overlay_draw 29, training_mode 27, frame_pump 8, frame_consumers 9,
+  scene_layout 8, custom_options 75; `cargo check` 0 warnings; fmt; `ONLY=dll ./build.sh` +
+  `ONLY=dll ./build_win7.sh` clean; sweep ALL GREEN ×7 (40 gaps, unchanged; no signature
+  change). Updater: `plan.rs` prunes the old `data_mods/smx_hardware/smx_overlay_atlas.png`
+  (previous manifest, unchanged on disk) and its emptied folder. Tasks
+  `.agents/tasks/2026-12-14-touchscreen-native/step30/`, records `.agents/scratchpad/
+  2026-12-14-touchscreen-native/{forced-touch-dependency,touch-pad-ownership,retire-smx-overlay}/`.
+
+## Step 30 SMX cabinet check (this evening)
+
+- **Forced enable:** with `smx-hardware` ON and `touch-controls` OFF / absent, `log.txt` shows
+  "Mod 'touch-controls' is off in config but required by 'smx-hardware' -- enabling it"; the
+  MODS tab shows Touch Controls ON; after any mod-menu toggle `mods.touch-controls` keeps its
+  old value in `mod-config.json`.
+- **No overlay:** no SMX buttons drawn anywhere at boot; touches go straight to the game.
+- **Pad via the lower corners:** hold bottom-left / bottom-right 1 s → that player's pad
+  (HIDE OVERLAY / INSERT CARD / pinpad) in the old overlay's art and place; HIDE OVERLAY hides it.
+- **Scale / opacity carried over:** log "pad scale / opacity / lift grace taken from the old SMX
+  overlay settings" once, `touch_controls.pad_scale` / `pad_opacity` written; the pad matches
+  the old overlay size and opacity; Pad Scale / Pad Opacity rows act live.
+- **Card insert:** INSERT CARD logs in (ids from `smx_hardware.p1card` / `p2card` unless
+  `touch_controls` has its own).
+- **Debounce carried over:** `touch_controls.lift_grace_ms` absent → the old
+  `touch_debounce_ms` (if it already exists it wins — check its value; the IR flutter must not
+  double-press pad keys). Consider `mouse_is_touchscreen` (default ON with smx unless the section
+  has it).
+- **Stage pads / lights unaffected:** panels play, pad + cabinet lights, LAMP CHECK, the SMX
+  HARDWARE rows (Pad Lights / Cabinet Lights / Pad Style) persist; the X button still closes the
+  game (close path).
+- Pad Arrows ON → the U / D / L / R / START cluster in the bottom corners.
+
 ## Step 29 playtest checklist (not covered live)
 
 - Versus: both halves dragging their own covers at once; P1 vs bot (the bot's cover never
@@ -533,6 +581,19 @@ step), `design/detailed-design.md` (approved incl. Amendments 1–6) and
 - Nothing (all uncommitted; maintainer commits).
 
 ## Deploy & test log
+
+- 2026-12-15 Step 30 live check (Mac CrossOver, no other game running, ~6 min, temporary config:
+  `smx-hardware` ON, `touch-controls` OFF, `debug_input_file` / `log_input`; the install's
+  `smx_hardware` has scale 90 / opacity 0.75 / debounce 0 and `touch_controls.lift_grace_ms`
+  100): forced enable logged; migration logged and written (pad_scale 90, pad_opacity 75,
+  pad_arrows false; lift grace kept 100); "TouchControls: enabled (… pad scale=90% opacity=75%
+  arrows=false …)"; no SMX overlay drawn (no MODS-tab toggle was made live, so the persisted-
+  intent rule is harness-tested only);
+  lower-left hold → P1 pad at 90 % (touch pad atlas resolved); INSERT CARD (smx p1card fallback)
+  → LANGUAGE_SELECT; GLOBAL SETTINGS → TOUCH CONTROLS lists Pad Scale +90 / Pad Opacity +75 /
+  Pad Arrows; Pad Arrows ON by tap → arrows drawn at once, persisted. No new WARN / panic / crash
+  entry. New DLL + `data_mods/touch_controls/` left deployed (the install's stale
+  `data_mods/smx_hardware/` is harmless); mod-config restored byte-for-byte (sha1 02e42b61…).
 
 - 2026-12-15 Step 29 live check (Mac CrossOver, 16:9, no other game running, ~8 min, temporary
   `debug_input_file` / `log_input`; `gameplay_lane_gestures` was already on): boot logs every new
@@ -1923,3 +1984,5 @@ Log: `InputManager: operator fields derived (coin edge +0x60a, …)` at the lazy
   `touch_input::canvas_map()` + `CanvasMap::{at_screen_percent, visible_columns}` (place
   widgets the game draws in screen percentages); `Gate::Operator` precedes scenes — a new
   any-scene mode belongs in the gate, not the controller list.
+
+- 2026-12-15 maintainer playtest after Steps 28–29: "everything looks to work really well in-game". Remaining (maintainer): SMX cabinet probe run (`DDR_TOUCH_PROBE=1`) to confirm defaults, real-touch / versus / SD hand tests from the checklists, regenerate `.agents/summary/` (codebase-summary; `lane_cover` + other new hook owners), commit.

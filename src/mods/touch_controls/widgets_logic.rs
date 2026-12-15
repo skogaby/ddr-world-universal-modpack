@@ -38,13 +38,13 @@ pub enum Body {
     Secondary,
     /// A pad keycap (digits).
     Key,
-    /// A cell of the SMX overlay's atlas (the touch pad, R80), drawn whole
-    /// at the SMX overlay opacity; without that atlas the widget draws as
-    /// [`SmxCell::fallback`] with its label.
+    /// A cell of the touch pad atlas (the retired SMX overlay's art; the
+    /// touch pad, R80), drawn whole at the pad opacity; without that atlas
+    /// the widget draws as [`SmxCell::fallback`] with its label.
     Smx(SmxCell),
 }
 
-/// An SMX overlay atlas cell (`smx_hardware::overlay_atlas`).
+/// A touch pad atlas cell (`touch_controls::pad_atlas`, SMX-style art).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SmxCell {
     /// A pinpad keycap by 10-key index (`0..=9`, `10` = "00", `11` = blank).
@@ -80,7 +80,7 @@ pub fn diamond_corners(r: Rect) -> [[f32; 2]; 4] {
 }
 
 impl SmxCell {
-    /// The touch-atlas body drawn instead when the SMX atlas is missing.
+    /// The touch-atlas body drawn instead when the pad atlas is missing.
     pub fn fallback(self) -> Body {
         match self {
             SmxCell::Key(_) => Body::Key,
@@ -226,7 +226,7 @@ impl WidgetList {
         self.specs.iter().any(|s| s.private)
     }
 
-    /// Whether a widget wants the SMX overlay atlas.
+    /// Whether a widget wants the touch pad atlas.
     pub fn any_smx(&self) -> bool {
         self.specs
             .iter()

@@ -30,7 +30,7 @@
 //! summaries up to [`SUMMARY_BUDGET`].
 //!
 //! **PIN safety (R41):** while `super::redacted()` (e-amusement entry, where
-//! the PIN is typed — possibly on the SMX overlay's on-screen pinpad) every
+//! the PIN is typed — possibly on the touch pad) every
 //! coordinate is replaced by `redacted`, so the log can never reveal which
 //! keys were pressed. The WndProc never takes the scene lock: the scene is
 //! mirrored into an atomic by a `scene_manager` callback.

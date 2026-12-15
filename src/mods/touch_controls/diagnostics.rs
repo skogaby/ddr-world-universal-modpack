@@ -4,7 +4,7 @@
 //!
 //! * **`debug_outlines`** — every frame, outline every visible on-canvas
 //!   node of the screen's Component trees on an `overlay_draw` topmost
-//!   emitter ([`TOPMOST_ORDER`], below the SMX overlay): cards cyan,
+//!   emitter ([`TOPMOST_ORDER`], above the touch feedback): cards cyan,
 //!   buttons / mode panels / tabs yellow, panels magenta, unlisted
 //!   Components grey (full-canvas containers, invisible navigation nodes
 //!   and `GridPanel`s are skipped — a grid's own rect is its layout box,
@@ -42,7 +42,7 @@ use crate::services::ui_tree::{
 };
 use crate::types::scenes::scene;
 
-/// Above touch feedback (50), below the SMX overlay (100).
+/// Above touch feedback (50).
 pub const TOPMOST_ORDER: i32 = 90;
 /// Rectangles outlined per frame.
 const MAX_OUTLINES: usize = 512;

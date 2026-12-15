@@ -51,13 +51,13 @@
 //!   first so the 10-key detour installs.
 //! - [`request_menu_pulse`] / [`request_menu_hold`] / [`request_menu_steps`]
 //!   — producer-agnostic menu presses (touch controls), paced per player by
-//!   `menu_pacing` (R17) and OR'd into the digest override words alongside
-//!   the SMX provider's. The producer calls [`request_menu_injection`] first
+//!   `menu_pacing` (R17) and OR'd into the digest override words. The
+//!   producer calls [`request_menu_injection`] first
 //!   so the IO-dispatcher detour installs; [`menu_injection_state`] reports
 //!   whether it did.
 //! - [`request_card_scan`] — a card-on-reader episode replayed through the IO
-//!   dispatcher; it only lands while SMX injection is active and the game has
-//!   that player's reader armed.
+//!   dispatcher; it only lands while the game has that player's reader
+//!   armed.
 //! - [`request_operator_pulse`] — one coin (edge + coin-counter count), one
 //!   SERVICE or one TEST press, or the TEST level for one frame; written
 //!   after the IO dispatcher's update (fields derived per boot,
@@ -65,8 +65,8 @@
 //!   same IO frame (TEST held + SERVICE = the TEST-menu exit). The consumer calls
 //!   [`request_operator_injection`] first; [`operator_injection_state`]
 //!   reports availability (not on the 20250805 ark).
-//! - [`set_injection_provider`] / [`set_injection_active`] — the SMX provider,
-//!   ORed additively into the menu, panel and pinpad reads.
+//! - [`set_injection_provider`] / [`set_injection_active`] — the SMX stage
+//!   pads' provider, ORed additively into the panel reads.
 //!
 //! Degradation: [`init`] returns false when the ark module or the required
 //! exports are missing ([`is_available`] false, `poll` is a no-op after its frame
@@ -210,12 +210,13 @@ static mut GET_10KEY_DETOUR: Option<GenericDetour<TenKeyFn>> = None;
 // ── SMX input injection ─────────────────────────────────────────────
 //
 // When active (the `smx-hardware` mod's enable), game-side reads of the
-// menu-button and stage-panel getters get SMX-derived state OR'd into
-// their out-params (ADDITIVE — cabinet buttons keep working). The
-// modpack's own poll is excluded via the same IN_MODPACK_POLL re-entry
-// flag the suppression path uses. Trigger (edge) values are synthesized
-// from the provider's held (level) state via a per-(player, slot)
-// previous-state latch.
+// stage-panel getters get the SMX pads' state OR'd into their out-params
+// (ADDITIVE — cabinet panels keep working). The modpack's own poll is
+// excluded via the same IN_MODPACK_POLL re-entry flag the suppression path
+// uses. Trigger (edge) values are synthesized from the provider's held
+// (level) state via a per-(player, slot) previous-state latch. (The
+// provider used to feed menu-button and pinpad slots for the SMX touch
+// overlay too; touch input now uses the producer APIs below — R100.)
 //
 // The provider is a plain `fn` pointer (stored as usize — hook callbacks
 // can't capture) registered by the SMX mod; slots it doesn't feed return
@@ -224,21 +225,11 @@ static mut GET_10KEY_DETOUR: Option<GenericDetour<TenKeyFn>> = None;
 
 /// Injection slot indices for [`InjectionProvider`].
 pub mod inject_slot {
-    pub const MENU_START: usize = 0;
-    pub const MENU_UP: usize = 1;
-    pub const MENU_DOWN: usize = 2;
-    pub const MENU_LEFT: usize = 3;
-    pub const MENU_RIGHT: usize = 4;
-    pub const PANEL_UP: usize = 5;
-    pub const PANEL_DOWN: usize = 6;
-    pub const PANEL_LEFT: usize = 7;
-    pub const PANEL_RIGHT: usize = 8;
-    /// Pinpad keys: slot = `PINPAD_BASE + k` where `k` is the
-    /// `arkMDXGet10Key` buffer index (0..=9 digits, 10 = "00",
-    /// 11 = decimal point).
-    pub const PINPAD_BASE: usize = 9;
-    pub const PINPAD_KEYS: usize = 12;
-    pub const COUNT: usize = PINPAD_BASE + PINPAD_KEYS;
+    pub const PANEL_UP: usize = 0;
+    pub const PANEL_DOWN: usize = 1;
+    pub const PANEL_LEFT: usize = 2;
+    pub const PANEL_RIGHT: usize = 3;
+    pub const COUNT: usize = 4;
 }
 
 /// `(player 0/1, slot) -> currently held`. Must be panic-free and O(1):
@@ -263,14 +254,15 @@ pub fn set_injection_active(active: bool) {
 
 // ── Pinpad pulse injection (generic mod-facing one-shot API) ────────
 //
-// A minimal sibling of the SMX injection provider: any mod can request a
-// one-shot pinpad key pulse (classic_difficulty synthesizes the game's
-// difficulty-change pinpad presses from dance-pad double-taps). Pulses
-// ride the same 10-key vtable-impl detour the SMX overlay uses, but are
-// independent of the SMX provider/active gates. Like SMX pinpad presses
-// (deploy #17), pulses are visible to BOTH the game and the modpack's
-// own poll. The pulse length mirrors the SMX overlay's cabinet-proven
-// value: level injection reads as a stuck key, ~120 ms reads as a tap.
+// Any mod can request a one-shot pinpad key pulse (classic_difficulty
+// synthesizes the game's difficulty-change pinpad presses from dance-pad
+// double-taps; touch-controls' touch pad its keys). Pulses ride the 10-key
+// vtable-impl detour, independent of the SMX provider/active gates, and
+// are visible to BOTH the game and the modpack's own poll (deploy #17: the
+// pinpad gestures — mod-menu 0-0-0, quick restart/fail, quick logout —
+// must see touch keys). The pulse length is the retired SMX overlay's
+// cabinet-proven value: level injection reads as a stuck key, ~120 ms
+// reads as a tap.
 
 /// How long a requested pinpad pulse reads as "key down".
 const PINPAD_PULSE_MS: u64 = 120;
@@ -323,9 +315,8 @@ pub fn request_pinpad_pulse(player: usize, key: usize) {
 // `menu_pacing::PlayerPacer` (R17: 3-frame holds, re-press spacing, START
 // never long unless a hold asks for it, never against an opposite another
 // producer holds) and OR'd into the digest override words by the IO
-// dispatcher detour, independently of the SMX provider and its active gate
-// — exactly the front door the SMX overlay's menu buttons use, so presses
-// reach every screen and the operator menu.
+// dispatcher detour — the front door the retired SMX overlay's menu
+// buttons used, so presses reach every screen and the operator menu.
 
 /// One pacer per player, advanced once per dispatcher frame.
 static MENU_PACERS: Lazy<Mutex<[PlayerPacer; 2]>> =
@@ -456,8 +447,8 @@ pub fn clear_menu_requests() {
     }
 }
 
-/// Advance the pacers one dispatcher frame; `held` is the SMX provider's
-/// state (other producers' holds block an opposite press). Panic-free,
+/// Advance the pacers one dispatcher frame; `held` is other producers'
+/// state (their holds block an opposite press; none today). Panic-free,
 /// never blocks.
 /// Returns each player's held `MenuButton::bit` mask.
 fn producer_menu_frame(held: &[[bool; 5]; 2]) -> [u8; 2] {
@@ -912,7 +903,7 @@ panel_impl_detour!(
 //     — the entry flow arms the reader on its card-wait screens).
 
 /// Menu-button EDGE byte offsets in the MdxHWIO object, indexed
-/// [inject_slot::MENU_*][player] (the level bytes are fed by the
+/// [`MenuButton::index`][player] (the level bytes are fed by the
 /// override word through stepUpdate — never written directly).
 const MENU_EDGE_OFFSETS: [[usize; 2]; 5] = [
     [0x60D, 0x612], // Start
@@ -923,7 +914,7 @@ const MENU_EDGE_OFFSETS: [[usize; 2]; 5] = [
 ];
 
 /// Raw-digest mask bit per menu button (the override word's bit space),
-/// indexed by `inject_slot::MENU_*` order.
+/// indexed by [`MenuButton::index`] order.
 const MENU_DIGEST_MASK: [u32; 5] = [0x01, 0x08, 0x10, 0x02, 0x04];
 
 /// Address of the ark's per-player digest override words (2 × u32), or 0
@@ -990,29 +981,6 @@ pub fn request_card_scan(player: usize, uid: [u8; 8]) {
         player,
         uid[0]
     );
-}
-
-/// Snapshot the provider's menu-button state: per-player digest masks
-/// (for the override words) + per-button held levels (for the edge
-/// synthesis). Panic-free.
-fn menu_held_snapshot() -> ([u32; 2], [[bool; 5]; 2]) {
-    let mut masks = [0u32; 2];
-    let mut held = [[false; 5]; 2];
-    let raw = INJECTION_PROVIDER.load(Ordering::Acquire);
-    if raw == 0 {
-        return (masks, held);
-    }
-    // SAFETY: stored from a valid `InjectionProvider` fn pointer.
-    let provider: InjectionProvider = unsafe { std::mem::transmute(raw) };
-    for player in 0..2usize {
-        for btn in 0..5usize {
-            if provider(player, inject_slot::MENU_START + btn) {
-                held[player][btn] = true;
-                masks[player] |= MENU_DIGEST_MASK[btn];
-            }
-        }
-    }
-    (masks, held)
 }
 
 /// Publish the per-player override words (the ark's own dev injection
@@ -1291,7 +1259,7 @@ unsafe fn synthesize_menu_edges(this: *mut u8, held: &[[bool; 5]; 2]) {
 }
 
 /// Post-dispatcher card injection body: drive any pending card episode
-/// (requested by the SMX overlay or the touch pad's INSERT CARD).
+/// (requested by the touch pad's INSERT CARD).
 /// `this` is the live MdxHWIO object (bounds-checked by the installer's
 /// vtable validation; the dispatcher is only ever invoked on the
 /// singleton).
@@ -1361,15 +1329,10 @@ unsafe extern "C" fn io_dispatch_detour(this: *mut std::ffi::c_void) -> u64 {
         }
         // Pre-original: publish the menu override words so this frame's
         // stepUpdate (level bytes, panel counters) and the test menu's
-        // direct digest reads see the injected state — the SMX provider's
-        // buttons OR'd with the producer pacers' (touch controls). Idle =
-        // all zero.
-        let smx_active = SMX_INJECTION_ACTIVE.load(Ordering::Acquire);
-        let (mut masks, mut held) = if smx_active {
-            menu_held_snapshot()
-        } else {
-            ([0u32; 2], [[false; 5]; 2])
-        };
+        // direct digest reads see the injected state — the producer
+        // pacers' presses (touch controls). Idle = all zero.
+        let mut masks = [0u32; 2];
+        let mut held = [[false; 5]; 2];
         let produced = producer_menu_frame(&held);
         for (player, &mask) in produced.iter().enumerate() {
             for button in MenuButton::ALL {
@@ -1401,9 +1364,8 @@ unsafe extern "C" fn io_dispatch_detour(this: *mut std::ffi::c_void) -> u64 {
         };
         synthesize_menu_edges(this as *mut u8, &held);
         operator_inject_post_dispatch(this as *mut u8);
-        // Card episodes come from the SMX overlay AND the touch pad's
-        // INSERT CARD, so they drain whatever the SMX gate says (a no-op
-        // while no episode is pending).
+        // Card episodes (the touch pad's INSERT CARD) drain whatever the
+        // SMX gate says (a no-op while no episode is pending).
         overlay_inject_post_dispatch(this as *mut u8);
         ret
     })
@@ -1421,32 +1383,11 @@ unsafe extern "C" fn tenkey_impl_detour(
             Some(hook) => hook.call(this, player, buf1, buf2),
             None => 0,
         };
-        // OR injected pinpad keys one-hot into both buffers — for the
-        // GAME and for the modpack's own poll alike (deploy #17
-        // feedback: touch pinpad presses should drive the modpack's
-        // pinpad gestures — mod-menu 0-0-0, quick restart/fail, quick
-        // logout — exactly like cabinet pinpad presses; the original
-        // IN_MODPACK_POLL exclusion made touch keys game-only).
-        if SMX_INJECTION_ACTIVE.load(Ordering::Acquire)
-            && (0..2).contains(&player)
-            && !buf1.is_null()
-            && !buf2.is_null()
-        {
-            let raw = INJECTION_PROVIDER.load(Ordering::Acquire);
-            if raw != 0 {
-                // SAFETY: stored from a valid `InjectionProvider` fn pointer.
-                let provider: InjectionProvider = std::mem::transmute(raw);
-                for k in 0..inject_slot::PINPAD_KEYS {
-                    if provider(player as usize, inject_slot::PINPAD_BASE + k) {
-                        (*buf1)[k] |= 1;
-                        (*buf2)[k] |= 1;
-                    }
-                }
-            }
-        }
-        // Generic one-shot pinpad pulses (request_pinpad_pulse) — same
-        // visibility rules as the SMX block above (game + modpack poll),
-        // but independent of the SMX provider/active gates.
+        // One-shot pinpad pulses (request_pinpad_pulse), OR'd one-hot into
+        // both buffers — for the GAME and for the modpack's own poll alike
+        // (deploy #17: touch pinpad presses drive the modpack's pinpad
+        // gestures — mod-menu 0-0-0, quick restart/fail, quick logout —
+        // exactly like cabinet pinpad presses).
         if (0..2).contains(&player) && !buf1.is_null() && !buf2.is_null() {
             let deadlines = &PINPAD_PULSE_DEADLINE[player as usize];
             let mut now = 0u64;

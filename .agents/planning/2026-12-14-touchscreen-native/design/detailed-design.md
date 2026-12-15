@@ -488,6 +488,15 @@ commands to the v1 interfaces (§4.9 lists the extension points).
   cover edge under the finger continuously (replaces swipe steps); two-finger
   tap still toggles.
 
+### 2.15 Amendment 7 (maintainer-directed 2026-12-15)
+
+- **R100 (D53).** The SMX touch overlay is retired. `touch-controls` owns the
+  pad's layout model, atlas, scale / opacity rows, card ids and lift grace;
+  "Pad Arrows" row (default off) provides an on-screen arrow + START cluster.
+  `smx-hardware` keeps pads, lights and the Gold-cabinet force only.
+- **R101 (D54).** `smx-hardware` enabled ⇒ `touch-controls` enabled (one-way
+  forced dependency).
+
 ## 3. Architecture Overview
 
 ```mermaid

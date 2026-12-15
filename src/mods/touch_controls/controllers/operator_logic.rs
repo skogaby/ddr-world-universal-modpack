@@ -1,12 +1,12 @@
 //! The operator (TEST) menu's touch buttons, pure part (design R68 / R84,
 //! E11; sweep G-P1-9).
 //!
-//! **R84.** The buttons are the SMX overlay's menu-button cluster: the same
-//! U / D / L / R diamonds and START square, size and per-side placement as
-//! `smx_hardware`'s overlay (its button model, shared through
-//! `touch_controls::smx_layout` and [`pad_logic::smx_button_rect`] — the
-//! diamonds hit through their 44 px cells and draw at the SMX size), at the
-//! SMX overlay scale about the bottom-corner anchors. Whichever cluster is
+//! **R84.** The buttons are the (retired, R100) SMX overlay's menu-button
+//! cluster: the same U / D / L / R diamonds and START square, size and
+//! per-side placement (its button model, `touch_controls::pad_model`, and
+//! [`pad_logic::smx_button_rect`] — the diamonds hit through their 44 px
+//! cells and draw at the SMX size), at the "Pad Scale" setting about the
+//! bottom-corner anchors. Whichever cluster is
 //! tapped, a key presses the button the ark's menu reads for it
 //! ([`press_side`]; binary-verified, research `G_operator_menu_rows.md`):
 //! ENTER = P1 or P2 START (or SERVICE), cursor −1 = P1 UP / P1 LEFT / P2 UP,
@@ -27,7 +27,7 @@
 //! Pure and `crate::`-free (`scripts/validate_touch_controls.sh`).
 
 use super::super::pad_logic::smx_button_rect;
-use super::super::smx_layout::{self as smx, ButtonKind, MenuButton};
+use super::super::pad_model::{self as smx, ButtonKind, MenuButton};
 use super::super::widgets_logic::{Body, Label, Rect, SmxCell, WidgetId, WidgetList, WidgetSpec};
 
 /// Operator widget ids: `OPERATOR_ID_BASE + side × 0x10 + key index` (the
@@ -119,7 +119,7 @@ pub fn decode_id(id: WidgetId) -> Option<(usize, OperatorKey)> {
 /// One cluster button: its side, key and hit rect.
 pub type Cell = (usize, OperatorKey, Rect);
 
-/// Both clusters at SMX overlay scale `scale` on a canvas whose visible
+/// Both clusters at pad scale `scale` on a canvas whose visible
 /// columns are `visible_x`.
 pub fn layout(scale: f32, visible_x: (f32, f32)) -> Vec<Cell> {
     let s = if scale.is_finite() && scale > 0.0 {

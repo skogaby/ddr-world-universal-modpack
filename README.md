@@ -176,9 +176,9 @@ Drop StepMania packs into `stepmania/Songs/<Pack>/<Song>/`, run **`ddr_world_hoo
 The songs appear in a **STEPMANIA** folder in-game, with proper jackets, previews, difficulty panels, BPM readouts and native titles where the game's fonts can draw them. Mines and ITG-style `#SPEEDS`/`#SCROLLS` gimmicks are reproduced; charts with warps or negative BPMs are left out rather than mis-played. The prep tool also automatically syncs the timing for any StepMania songs you import. Scores for these songs are **never submitted** to a server. Marathon-length charts are supported too: the combo counter grows a fifth digit instead of stopping at 9999.
 
 ### StepManiaX Cabinet Support
-Native support for running on StepManiaX cabinets, with no configuration needed. Stage inputs and lights, as well as emulation of DDR Gold cabinet lights, are fully supported. There's even a touchscreen overlay to give you access to menu buttons, pinpads, and a card-in button.
+Native support for running on StepManiaX cabinets, with no configuration needed. Stage inputs and lights, as well as emulation of DDR Gold cabinet lights, are fully supported. The touchscreen drives the game through [Touch Controls](#touch-controls), which turns on with it — including a cabinet-style pinpad with a card-in button per player.
 
-![SMX Touch Overlay](screenshots/smx_overlay.png)
+![SMX-style touch pad](screenshots/smx_overlay.png)
 
 ### Custom Resolution
 Run the game at 1080p, 1440p, 4K or any other 16:9 size, rendered natively — or, for the CRT cabinets DDR World dropped, at 640×480 4:3 (cropped or letterboxed). Pick **RESOLUTION** in the mod menu; it applies at the next launch. Off by default.
@@ -233,8 +233,8 @@ In fullscreen the size must be one your display supports (otherwise the game sta
 | **Song Limit Expansion** | Lifts the game's fixed-size song limits for large custom libraries: the XML arena (1→64 MiB), the 65,535-node property cap, the chart-record pool (4,096→131,072), the arc loader's chunk (512 KiB→4 MiB) and the texture table (4,096→32,768). Required by StepMania Packs. |
 | **Background Movie Sync** | Keeps music videos in sync across restarts, scrubs, and loops (always on; can only improve on stock). |
 | **Non-Native OS Support** | Keeps the game stable under CrossOver/Wine (background-movie handling). |
-| **SMX Hardware and Touchscreen Overlay** | Native StepManiaX Dedicated Cabinet support: pads as input, DDR lights on the pads and cabinet, and a touchscreen overlay (menu buttons, pinpad, card-in). See below. |
-| **Touch Controls** | Play the game's own screens with a touchscreen or mouse: tap to advance, language and mode select, tap / drag / flick the music wheel, difficulties and folders, the options menu, filter, sort and stage skip, dan break time, the payment window (tap an option, tap it again to buy), the results tabs, swipe and double-tap gestures and a training A / B pad during a song, the mod menu by touch (hold a top corner), an on-screen pinpad with INSERT CARD per player (hold a bottom corner), e-amusement entry (login cards, PIN, dancer name, region, agreement) and the operator (TEST) menu's arrows (both styled like the SMX touch overlay) and its rows. Cabinet buttons keep working. Off by default; see [Touch Controls](#touch-controls). |
+| **SMX Hardware** | Native StepManiaX Dedicated Cabinet support: pads as input, DDR lights on the pads and cabinet. Turns on **Touch Controls** for the touchscreen. See below. |
+| **Touch Controls** | Play the game's own screens with a touchscreen or mouse: tap to advance, language and mode select, tap / drag / flick the music wheel, difficulties and folders, the options menu, filter, sort and stage skip, dan break time, the payment window (tap an option, tap it again to buy), the results tabs, swipe and double-tap gestures and a training A / B pad during a song, the mod menu by touch (hold a top corner), an on-screen pinpad with INSERT CARD per player (hold a bottom corner), e-amusement entry (login cards, PIN, dancer name, region, agreement) and the operator (TEST) menu's arrows (both styled like the SMX touch overlay) and its rows. Cabinet buttons keep working. Off by default (always on with **SMX Hardware**); see [Touch Controls](#touch-controls). |
 
 ## Your Scores Are Safe
 
@@ -274,7 +274,7 @@ Everything else lives in the single `mod-config.json` in the game folder (includ
 | `s_marvelous` | S-Marvelous window in ms (`window_ms`, 1–16, default 12), judgement word art, and the S-Marvelous combo on DDR SELECTION skins with per-grade combo colours (`judgement_color`: `purple_shadow` / `all_purple`), receptor flash on an S-Marvelous hit (`receptor_flash`: `purple` = violet burst, default / `white` = identical to Marvelous) — all also editable in the mod menu. The stock Marvelous word's shimmer is always muted (the old `marvelous_shimmer` key is ignored) |
 | `shader_fixes` | Arrow anti-aliasing toggle (`anti_aliasing`, also editable in the mod menu, next launch). The scene-shader variants Background Dancers uses are synthesized whenever both mods are on; the lighting knobs live under `background_dancers` |
 | `overlay_menu` | Mod-menu theme/opacity (managed by the APPEARANCE tab) |
-| `smx_hardware` | SMX cabinet support: card ids, overlay opacity/scale, light toggles, pad style (most also editable in the mod menu) |
+| `smx_hardware` | SMX cabinet support: card ids, light toggles, pad style (most also editable in the mod menu) |
 | `touch_controls` | Touch Controls: the eight mod-menu settings plus operator-only gesture thresholds, touch-pad options (`p1card` / `p2card`, `pin_pad_shuffle`, `pad_arrows`), the coin / service / test-menu rows (`operator_actions`) and diagnostics (`log_input`, `debug_outlines`, `debug_tap_log`, `afp_inspector`) — see [Touch Controls](#touch-controls) |
 
 All keys are optional; missing keys use sensible defaults.
@@ -290,9 +290,13 @@ If your DDR World rig is built on a **StepManiaX Dedicated Cabinet**, the
   design as the SMX SDK (dedicated reader threads).
 - **Lights** — DDR's per-arrow stage lighting, corner lamps, marquee, monitor
   strips, and spotlights all mirror onto the SMX hardware.
-- **Touchscreen overlay** — cabinet-style menu buttons, a pinpad, and an
-  Insert Card button rendered on top of the game. Pinpad gestures (0-0-0
-  mod menu, quick restart, etc.) work from the touchscreen too.
+- **Touchscreen** — [Touch Controls](#touch-controls) is turned on
+  automatically while `smx-hardware` is enabled (whatever its own toggle
+  says), so the game's own screens, the mod menu (hold a top corner) and the
+  operator menu work by touch. **Hold a bottom corner** for a second to show
+  that player's touch pad: the cabinet-style pinpad with HIDE OVERLAY and
+  Insert Card, in the look of the old SMX touch overlay. Pinpad gestures
+  (0-0-0 mod menu, quick restart, etc.) work from it too.
 
 Setup notes:
 
@@ -300,16 +304,20 @@ Setup notes:
   `force_gold_cabinet` handles the usual case automatically.
 - **Card-in:** set `smx_hardware.p1card` / `p2card` in `mod-config.json` to
   your e-amusement card UID (the same 16-hex-digit value a spice2x card file
-  uses). The Insert Card button only appears when a card is configured.
-- Overlay opacity/scale, the light toggles, and the pad style live in the mod
-  menu's **SMX HARDWARE** section (GLOBAL SETTINGS tab).
-- SMX hardware is not required to enable the mod, if you simply want a touchscreen
-  overlay experience. The touchscreen overlay still functions without SMX hardware.
-- The overlay works with [Touch Controls](#touch-controls) on or off. With both on, a
-  touch on an overlay button belongs to the overlay; every other touch drives the game's
-  own screens. The HIDE OVERLAY buttons cover part of the mod-menu corners, so while the
-  overlay is shown start the corner hold in the very corner, above that button. Touch
-  Controls' own touch pad stays hidden for a player whose overlay is shown.
+  uses). The touch pad's Insert Card button only appears when a card is
+  configured (`touch_controls.p1card` / `p2card` take precedence when set).
+- The light toggles and the pad style live in the mod menu's **SMX HARDWARE**
+  section (GLOBAL SETTINGS tab); the touch pad's size, opacity and extra
+  arrow buttons and the touch lift grace (the IR frame's flutter absorber) in
+  **TOUCH CONTROLS** (Pad Scale, Pad Opacity, Pad Arrows, Lift Grace).
+- **The SMX touch overlay is gone.** Its always-on buttons are replaced by the
+  touch pad above (same art, keys and place) and by Touch Controls. Its old
+  settings carry over once: `smx_hardware.overlay_scale` / `overlay_opacity`
+  become Pad Scale / Pad Opacity and `touch_debounce_ms` becomes Lift Grace,
+  unless the `touch_controls` section already has those values;
+  `overlay_enabled` is ignored. For the cabinet's menu buttons on screen, turn
+  on Pad Arrows. If you used `smx-hardware` only for the overlay on a
+  touchscreen without SMX hardware, use Touch Controls instead.
 
 ## Touch Controls
 
@@ -319,7 +327,8 @@ swipe to restart a song. There is no extra on-screen layer (apart from a few but
 game has no touch equivalent for: the versus results' CONTINUE, the
 per-player touch pad and the operator menu's arrows) — your touches drive the game's real UI, and the **cabinet buttons keep working exactly as before** on every
 screen. It is **off by default**: turn on **Touch Controls** on the mod menu's **MODS**
-tab (it starts working immediately). Its settings appear under **TOUCH CONTROLS** on the
+tab (it starts working immediately). While **SMX Hardware** is enabled it is always on
+at start-up, whatever its own toggle says (an SMX cabinet is operated by its touchscreen). Its settings appear under **TOUCH CONTROLS** on the
 GLOBAL SETTINGS tab while it is on.
 
 **Supported devices**
@@ -356,9 +365,9 @@ GLOBAL SETTINGS tab while it is on.
 | Dan break time | Tap = continue (START); press and hold = the options menu. With the options open, taps act on the rows and a tap outside closes the panel. |
 | During a song | Swipe left = Quick Restart, swipe right = Quick Fail (with **Quick Restart / Fail** on). Double tap the right half = fast-forward, the left half = rewind (with **Training Mode** on). With **Training Mode** on, **hold a bottom corner for one second** = show / hide a small A / RESET / B pad beside it (pinpad 4 / 5 / 6: A / B set the loop's start / end, RESET clears them; needs LOOP SONG, as on the pinpad); it hides when the song ends. Moving the lane cover by finger is opt-in (Lane Cover Gestures, below). Nothing else reacts to touch during a song, so a stray palm cannot change the song. |
 | Any screen | **Hold either top corner for one second** = open / close the mod menu (like 0-0-0). |
-| Any screen but a song | **Hold the bottom-left (P1) or bottom-right (P2) corner for one second** = show / hide that player's **touch pad**: the SMX touch overlay's buttons — the same keys, size and place in that player's top corner, at the overlay's scale and opacity (**SMX HARDWARE** settings; the [SMX overlay](#smx-hardware)'s art comes from `data_mods/smx_hardware/`, without it plain keys are drawn) — HIDE OVERLAY (hides the pad again, like the corner hold), INSERT CARD (when a card id is set, below; without one the keys move up into its place), 0–9, 00 and the blank key (the pinpad, so pinpad shortcuts work everywhere). On the PIN screen the pad appears by itself for the player entering a PIN, with CLEAR and CANCEL in the same style below the keys (nothing else moves); HIDE OVERLAY or the corner hold hides it for that PIN entry. Tap your card number on the PIN screen to show the whole number (START). The corner hold itself never counts as a tap. |
+| Any screen but a song | **Hold the bottom-left (P1) or bottom-right (P2) corner for one second** = show / hide that player's **touch pad**: the buttons of the retired SMX touch overlay — the same keys, art and place in that player's top corner, at **Pad Scale** / **Pad Opacity** (below; the art comes from `data_mods/touch_controls/`, without it plain keys are drawn) — HIDE OVERLAY (hides the pad again, like the corner hold), INSERT CARD (when a card id is set, below; without one the keys move up into its place), 0–9, 00 and the blank key (the pinpad, so pinpad shortcuts work everywhere). On the PIN screen the pad appears by itself for the player entering a PIN, with CLEAR and CANCEL in the same style below the keys (nothing else moves); HIDE OVERLAY or the corner hold hides it for that PIN entry. Tap your card number on the PIN screen to show the whole number (START). The corner hold itself never counts as a tap. |
 | New e-amusement profile | Dancer name: tap a key to type it (BACK erases, the decide key finishes); on the notice before the keyboard, tap your half to continue. Region: tap a region to select it, tap it again to confirm; swipe left / right (or tap the page arrows) for the next / previous page. |
-| Operator (TEST) menu | The SMX touch overlay's menu buttons (both bottom corners, same art, size and scale) press the buttons the menu reads, from either corner: UP / DOWN / START = player 1's (move the cursor, execute), LEFT / RIGHT = player 2's (the menu changes values only with player 2's LEFT / RIGHT) — so the menu moves and changes exactly as with the cabinet buttons. The menu's own rows are tappable too: tap a row to move the cursor there — at once, on the main menu and I/O CHECK too (GAME MODE / EVENT MODE, whose availability changes while the menu works, are reached by stepping) — tap the highlighted row again to execute it (an option's value still changes with the LEFT / RIGHT buttons); greyed-out rows and YES / NO prompts behave like the buttons would (tap NO / YES to choose, tap the chosen one to confirm). The button hints at the bottom of the screen are tappable as well: a hint naming buttons presses exactly those, together — "TEST + SERVICE BUTTON = EXIT" leaves the input and panel checks, "PLAYER1 START BUTTON + PLAYER2 START BUTTON = CLEAR" clears the panel check, "SERVICE BUTTON = EXIT", "START BUTTON = EXECUTE" and the like do what they say (hints offering a choice, like LEFT/RIGHT, do nothing). Screens without a plain list (virtual coin, shop name, the hardware checks) keep the buttons and hints only. Nothing else on the screen reacts to touch there, and the corner holds and touch pads are off; ENTER takes one press every half second. Works on any screen the menu opens from (TEST is the cabinet's own button, or the mod menu's **Open Test Menu** row with `operator_actions` on), also on a 4:3 screen where the menu is letterboxed. |
+| Operator (TEST) menu | SMX-style menu buttons (both bottom corners, the touch pad's art at Pad Scale / Pad Opacity) press the buttons the menu reads, from either corner: UP / DOWN / START = player 1's (move the cursor, execute), LEFT / RIGHT = player 2's (the menu changes values only with player 2's LEFT / RIGHT) — so the menu moves and changes exactly as with the cabinet buttons. The menu's own rows are tappable too: tap a row to move the cursor there — at once, on the main menu and I/O CHECK too (GAME MODE / EVENT MODE, whose availability changes while the menu works, are reached by stepping) — tap the highlighted row again to execute it (an option's value still changes with the LEFT / RIGHT buttons); greyed-out rows and YES / NO prompts behave like the buttons would (tap NO / YES to choose, tap the chosen one to confirm). The button hints at the bottom of the screen are tappable as well: a hint naming buttons presses exactly those, together — "TEST + SERVICE BUTTON = EXIT" leaves the input and panel checks, "PLAYER1 START BUTTON + PLAYER2 START BUTTON = CLEAR" clears the panel check, "SERVICE BUTTON = EXIT", "START BUTTON = EXECUTE" and the like do what they say (hints offering a choice, like LEFT/RIGHT, do nothing). Screens without a plain list (virtual coin, shop name, the hardware checks) keep the buttons and hints only. Nothing else on the screen reacts to touch there, and the corner holds and touch pads are off; ENTER takes one press every half second. Works on any screen the menu opens from (TEST is the cabinet's own button, or the mod menu's **Open Test Menu** row with `operator_actions` on), also on a 4:3 screen where the menu is letterboxed. |
 | Mod menu (while open) | Tap a tab, a row, or the player selector; tap anywhere on an ON/OFF row to toggle it; the selected number / choice row shows `<` and `>` around its value — tap them to step it down / up (choices wrap round, numbers stop at their ends), tap a choice's value to go to the next one; drag, scroll, or use the scrollbar to scroll. Tap outside the menu, right click, two-finger tap or the corner hold closes it. While the menu is open, touch goes only to the menu. |
 
 **Touch pad privacy.** While a touch pad is shown (and for a second after) nothing is
@@ -380,23 +389,25 @@ section of `mod-config.json`):
 | Mouse Cursor | `cursor` | ON | The software cursor while a mouse is used. |
 | Right-click = Back | `right_click_back` | ON | Right click = back at song select (the two-finger tap always goes back). |
 | Mouse Is a Touchscreen | `mouse_is_touchscreen` | ON with `smx-hardware`, else OFF | Give the mouse the touch slop and lift grace (for touch frames that report as a mouse). |
-| Lift Grace | `lift_grace_ms` | 150 | Milliseconds a lifted finger may come back and still count as the same touch (IR frame flutter). Shared with the SMX overlay's Touch Debounce row. |
+| Lift Grace | `lift_grace_ms` | 150 (or the old `smx_hardware.touch_debounce_ms`) | Milliseconds a lifted finger may come back and still count as the same touch (IR frame flutter). Replaces the SMX overlay's Touch Debounce row. |
 | Mouse Lift Grace | `mouse_lift_grace_ms` | 0 | The same for a mouse that is not treated as a touchscreen. |
 | Gameplay Gestures | `gameplay_gestures` | ON | The swipes and double taps during a song. |
+| Pad Scale | `pad_scale` | 100 (or the old `smx_hardware.overlay_scale`) | Size of the touch pad and the operator menu's buttons, in percent (50–150); they grow from their screen corners toward the centre. |
+| Pad Opacity | `pad_opacity` | 60 (or the old `smx_hardware.overlay_opacity` × 100) | How opaque the touch pad and the operator menu's buttons draw, in percent (10–100). |
+| Pad Arrows | `pad_arrows` | OFF | Add UP / DOWN / LEFT / RIGHT / START buttons to each touch pad (in that player's bottom corner) — the cabinet's menu buttons on screen, for anything touch does not cover. |
 | Lane Cover Gestures | `gameplay_lane_gestures` | OFF | During a song with a lane cover set (HIDDEN+ / SUDDEN+ / HIDDEN+SUDDEN+): drag up / down on your half of the screen (anywhere when you play alone) and the cover's edge follows your finger — with HIDDEN+SUDDEN+ the nearer edge, both covers moving together; the position is kept like a cabinet-button move. A two-finger tap (or right click) shows / hides the cover (START); a hidden cover does not move. A drag that starts sideways is still a Quick Restart / Fail swipe. |
 | End Session | — | (song select) | Shown at song select while a session is active and **Quick Logout** is on: tap END (or press RIGHT) to end the session right away (total results, save, logout — the same as triple-9). Closes the mod menu. |
 | Insert Coin / Service Credit / Open Test Menu | `operator_actions` (operator key) | hidden | For a cabinet without buttons: tap INSERT = one coin, ADD = one service credit, OPEN = closes the mod menu and opens the test menu (the TEST button). Shown only when the operator sets `"operator_actions": true`, never inside the test menu, and not on the 20250805 ark (no seam; one line in `log.txt`). |
 
-The mod rewrites the eight keys above whenever a row changes (the action rows hold no
-value). Operator-only keys are read but
+The mod rewrites the eleven keys above whenever a row changes (the action rows hold no
+value), and once at start when it took a value over from the old SMX overlay settings.
+Operator-only keys are read but
 never written (add them by hand): `tap_slop_px` (20 — how far a finger may move and still
 tap), `mouse_slop_px` (8), `long_press_ms` (500), `fling_min_px_s` (800 — the slowest
 release that still coasts), `wheel_rows_per_notch` (1), `log_input` (false), the touch
 pad's `p1card` / `p2card` (the card ids INSERT CARD uses, 16 hex digits like
 `smx_hardware.p1card`, which is used when these are missing; no id = no INSERT CARD),
-`pin_pad_shuffle` (false — shuffle the digits for every PIN entry), `pad_arrows` (false —
-add UP / DOWN / LEFT / RIGHT / START buttons to each pad, for screens touch does not cover
-yet), `operator_actions` (false — the coin / service / test-menu rows above), and the
+`pin_pad_shuffle` (false — shuffle the digits for every PIN entry), `operator_actions` (false — the coin / service / test-menu rows above), and the
 diagnostics `debug_outlines`, `debug_tap_log` and `afp_inspector` (all false,
 below). The
 graces and slops are tuned for the SMX frame provisionally and may change once more
@@ -412,8 +423,7 @@ while a touch pad is shown nothing is outlined and the logs read `redacted` inst
 positions or names.
 
 **Diagnosing a touchscreen:** set `"log_input": true` (or start the game with the
-environment variable `DDR_TOUCH_PROBE=1`, which also works with Touch Controls off and
-only the SMX overlay on). `log.txt` then lists the screen's device class and maximum
+environment variable `DDR_TOUCH_PROBE=1`, which also works with Touch Controls off). `log.txt` then lists the screen's device class and maximum
 contacts, the DPI, every touch/pen/mouse message the game window receives and how the
 modpack recognised it (positions are hidden on the PIN entry screen). Attach that log when
 reporting a touchscreen that misbehaves; turn it off afterwards.

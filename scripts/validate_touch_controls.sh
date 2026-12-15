@@ -7,7 +7,7 @@
 # `src/mods/touch_controls/` (side attribution, the tap-to-focus /
 # tap-again-to-commit rule, the settings section, the router gates, the
 # hot-corner long-presses, the feedback ripple / highlight / cursor state, the touch pad and the training-marker pad
-# (keys, the SMX-overlay layout via `src/mods/smx_hardware/overlay_model.rs`, shuffle, show / hide, privacy tail, pacing), the
+# (keys, the layout over the button model `pad_model.rs` (the retired SMX overlay's), shuffle, show / hide, privacy tail, pacing), the
 # touch-widget specs / hit test / pressed flash / layout) and the pure controller logic in `src/mods/touch_controls/controllers/`
 # (song-select window detection and tap planning, gameplay gestures, options overlay / break
 # time, filter / stage skip / sort, the results-detail decision table, mode /
@@ -46,10 +46,7 @@ SERVICE_MODULES=(menu_pacing.rs ark_operator_logic.rs ark_test_menu_logic.rs lan
 UI_SRC="$REPO_ROOT/src/services/ui_tree"
 UI_MODULES=(walk.rs classes.rs clip_math.rs key_gate.rs afp_inspector_logic.rs)
 POLICY_SRC="$REPO_ROOT/src/mods/touch_controls"
-POLICY_MODULES=(attribution.rs focus.rs settings.rs gates.rs corner.rs feedback_logic.rs widgets_logic.rs pad_logic.rs training_pad_logic.rs utility_rows.rs)
-# The SMX overlay's button model, shared by the touch pad (R80); mounted as
-# `touch_controls::smx_layout`, the name `touch_controls/mod.rs` re-exports it under.
-SMX_MODEL="$REPO_ROOT/src/mods/smx_hardware/overlay_model.rs"
+POLICY_MODULES=(attribution.rs focus.rs settings.rs gates.rs corner.rs feedback_logic.rs widgets_logic.rs pad_model.rs pad_logic.rs training_pad_logic.rs utility_rows.rs)
 CONTROLLER_SRC="$REPO_ROOT/src/mods/touch_controls/controllers"
 CONTROLLER_MODULES=(song_select_logic.rs song_select_panels.rs wheel_math.rs pixel_drag_math.rs gameplay_logic.rs options_logic.rs overlay_logic.rs results_logic.rs select_taps.rs mode_select_logic.rs language_logic.rs entry_logic.rs keyboard_walk.rs region_walk.rs payment_logic.rs operator_logic.rs operator_rows_logic.rs operator_hints_logic.rs special_folders_logic.rs)
 for f in "${INPUT_MODULES[@]}"; do
@@ -67,7 +64,6 @@ done
 for f in ${POLICY_MODULES[@]+"${POLICY_MODULES[@]}"}; do
   [[ -r "$POLICY_SRC/$f" ]] || die "module source missing: src/mods/touch_controls/$f"
 done
-[[ -r "$SMX_MODEL" ]] || die "module source missing: src/mods/smx_hardware/overlay_model.rs"
 for f in "${CONTROLLER_MODULES[@]}"; do
   [[ -r "$CONTROLLER_SRC/$f" ]] || die "module source missing: src/mods/touch_controls/controllers/$f"
 done
@@ -114,8 +110,6 @@ mkdir -p "$TMP/src"
   # touch_controls, with its pure controller files nested under
   # `controllers` (they reach `super::super::focus` as in the DLL).
   echo "pub mod touch_controls {"
-  echo "    #[path = \"$SMX_MODEL\"]"
-  echo "    pub mod smx_layout;"
   for f in ${POLICY_MODULES[@]+"${POLICY_MODULES[@]}"}; do
     echo "    #[path = \"$POLICY_SRC/$f\"]"
     echo "    pub mod ${f%.rs};"

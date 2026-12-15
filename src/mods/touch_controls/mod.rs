@@ -1,21 +1,26 @@
 //! Touch Controls — the game's own UI driven by touch and mouse.
 //!
-//! Default **OFF** (`DEFAULT_OFF_MODS`), cabinet-wide, independent of
-//! `smx-hardware` (design R1). On enable it reads the `touch_controls`
-//! config section ([`settings`]), takes ownership of `touch_input`'s
-//! recognizer parameters, declares itself to `input_manager` as a menu and
-//! pinpad producer, starts the [`router`] (the priority-100 `touch_input`
-//! consumer) and registers its GLOBAL SETTINGS rows.
+//! Default **OFF** (`DEFAULT_OFF_MODS`), cabinet-wide (design R1) — and
+//! forced ON while `smx-hardware` is enabled (`mod_toggles::
+//! FORCED_DEPENDENCIES`, R101: an SMX cabinet is operated by its
+//! touchscreen; the SMX touch overlay is retired and this mod's touch pad
+//! replaces it, R100). On enable it reads the `touch_controls` config
+//! section ([`settings`]; absent pad / grace keys start from the retired
+//! overlay's `smx_hardware` keys), sets `touch_input`'s recognizer
+//! parameters, declares itself to `input_manager` as a menu and pinpad
+//! producer, starts the [`router`] (the `touch_input` consumer) and
+//! registers its GLOBAL SETTINGS rows.
 //!
-//! **Recognizer parameters.** While this mod is enabled its section owns
+//! **Recognizer parameters.** While this mod is enabled its section sets
 //! `touch_input`'s `GestureParams` (graces, slops, long press, fling,
 //! `mouse_is_touchscreen` — defaulting to true when `smx-hardware` is
-//! enabled); otherwise `smx-hardware` keeps setting the grace from its
-//! "Touch Debounce" row as before. That row keeps driving the shared touch
-//! grace either way (R36): while this mod is enabled it also updates this
-//! section's `lift_grace_ms` ([`on_shared_grace_changed`]), so the value
-//! survives the next boot. On disable the parameters go back to
-//! `smx-hardware`.
+//! enabled: the SMX IR frame usually reaches the game as a mouse); the
+//! "Lift Grace" row is the IR-flutter absorber the SMX overlay's "Touch
+//! Debounce" row used to be (its value migrates).
+//!
+//! **Touch pad look.** "Pad Scale", "Pad Opacity" and "Pad Arrows" (DLL
+//! keys `pad_scale`, `pad_opacity`, `pad_arrows`) act live on the touch pad
+//! and the operator-menu clusters ([`pad::set_look`]).
 //!
 //! **Utility rows** ([`utility_rows`], sweep G-P0-1 / G-P2-7): GLOBAL SETTINGS
 //! action rows "Insert Coin", "Service Credit" and "Open Test Menu" — shown
@@ -36,13 +41,12 @@
 //! libafp only — inert with one INFO line on any other AFP runtime).
 //!
 //! **Ownership.** This mod owns no game hook and no window subclass: input
-//! comes from `services::touch_input` (which owns the subclass; the SMX
-//! overlay is its priority-0 consumer and claims its own buttons first, the
-//! [`router`] is priority 100), UI geometry from `services::ui_tree`, button
+//! comes from `services::touch_input` (which owns the subclass; the
+//! [`router`] is its consumer), UI geometry from `services::ui_tree`, button
 //! presses go through `input_manager`'s menu / pinpad producer API, and
 //! drawing through `overlay_draw`'s topmost emitter list (touch widgets at
-//! order 40, feedback at 50, the operator diagnostics at 90, the SMX
-//! overlay at 100 — later orders draw on top).
+//! order 40, feedback at 50, the operator diagnostics at 90 — later orders
+//! draw on top).
 //!
 //! **Threads.** Everything after capture runs on the game thread: the
 //! router's consumer callback (from the `touch_input` drain in the frame
@@ -66,16 +70,16 @@
 //!   either upper hot corner (`corner`, R33 / R71) toggles it in any scene.
 //!   While the ark's operator (TEST) menu runs (`services::cabinet`'s
 //!   `arkGetCurrentMode` = 4, any scene) only `controllers::operator`'s
-//!   buttons (R68 / R84: the SMX overlay's menu-button cluster), the
+//!   buttons (R68 / R84: the SMX-style menu-button cluster), the
 //!   menu's own rows (R85 / R90, `services::ark_test_menu`) and its button
 //!   hint lines (R91) act: corners, pads and controllers are off.
-//! - `pad` — the per-side touch pad (R70 / R80 / R92: the SMX overlay's set —
-//!   HIDE OVERLAY, INSERT CARD, the pinpad 0–9 / 00 / blank — shared geometry
-//!   `smx_layout` and art, the PIN step's CLEAR / CANCEL, optional arrows),
-//!   toggled by the lower
+//! - `pad` — the per-side touch pad (R70 / R80 / R92 / R100: the retired SMX
+//!   overlay's set — HIDE OVERLAY, INSERT CARD, the pinpad 0–9 / 00 / blank —
+//!   its geometry in pure `pad_model` and art in the generated `pad_atlas`,
+//!   the PIN step's CLEAR / CANCEL, optional arrows), toggled by the lower
 //!   hot corners, auto-shown on PIN steps, private (R41; + pure
 //!   `pad_logic`). Operator keys `p1card` / `p2card` (else the
-//!   `smx_hardware` ones), `pin_pad_shuffle`, `pad_arrows`.
+//!   `smx_hardware` ones), `pin_pad_shuffle`.
 //! - `training_pad` — the training-marker pad (A / RESET / B = pinpad
 //!   4 / 5 / 6), toggled by the lower hot corners in gameplay while
 //!   `training-mode` is enabled (+ pure `training_pad_logic`).
@@ -104,7 +108,7 @@
 //!   `widget_atlas` (+ pure `widgets_logic`: specs, hit test, pressed flash,
 //!   layout helpers).
 //! - `attribution`, `corner`, `feedback_logic`, `focus`, `gates`,
-//!   `pad_logic`, `settings`, `training_pad_logic`, `utility_rows`,
+//!   `pad_logic`, `pad_model`, `settings`, `training_pad_logic`, `utility_rows`,
 //!   `widgets_logic` — pure and
 //!   `crate::`-free (`scripts/validate_touch_controls.sh`).
 
@@ -119,12 +123,12 @@ pub mod feedback_logic;
 pub mod focus;
 pub mod gates;
 pub mod pad;
+mod pad_atlas;
 pub mod pad_logic;
+pub mod pad_model;
 mod router;
 pub mod semantic;
 pub mod settings;
-/// The SMX overlay's pure button model, shared by the touch pad (R80).
-pub use crate::mods::smx_hardware::overlay_model as smx_layout;
 pub mod training_pad;
 pub mod training_pad_logic;
 pub mod utility_rows;
@@ -143,13 +147,12 @@ use crate::services::{ark_test_menu, lane_cover};
 use crate::services::{cabinet, scene_manager};
 use crate::types::scenes::scene;
 use crate::{log_info, log_warn};
+use settings::SmxLegacy;
 
 use settings::TouchSettings;
 use utility_rows::UtilityRow;
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// This mod's section owns `touch_input`'s parameters.
-static OWNS_PARAMS: AtomicBool = AtomicBool::new(false);
 /// Live settings (mod-menu rows edit them).
 static LIVE: Mutex<Option<TouchSettings>> = Mutex::new(None);
 /// The section as read at enable (operator keys carried through).
@@ -166,7 +169,7 @@ static OPERATOR_ACTIONS: AtomicBool = AtomicBool::new(false);
 const MOD_ID: &str = "touch-controls";
 
 /// Row keys of the TOUCH CONTROLS section (removed on disable).
-const MENU_ROW_KEYS: [&str; 8] = [
+const MENU_ROW_KEYS: [&str; 11] = [
     "touch_feedback",
     "touch_cursor",
     "touch_right_click_back",
@@ -175,6 +178,9 @@ const MENU_ROW_KEYS: [&str; 8] = [
     "touch_mouse_lift_grace",
     "touch_gameplay_gestures",
     "touch_gameplay_lane_gestures",
+    "touch_pad_scale",
+    "touch_pad_opacity",
+    "touch_pad_arrows",
 ];
 
 /// "Right-click = Back" (R28): a secondary click presses pinpad 7.
@@ -192,21 +198,6 @@ pub fn gameplay_gestures() -> bool {
 /// tap shows / hides it.
 pub fn gameplay_lane_gestures() -> bool {
     GAMEPLAY_LANE_GESTURES.load(Ordering::Acquire)
-}
-
-/// Whether this mod currently owns `touch_input`'s recognizer parameters
-/// (`smx-hardware` then leaves them alone).
-pub fn owns_gesture_params() -> bool {
-    OWNS_PARAMS.load(Ordering::Acquire)
-}
-
-/// The SMX "Touch Debounce" row changed the shared touch grace: mirror it
-/// into this section while this mod owns the parameters.
-pub fn on_shared_grace_changed(ms: u32) {
-    if !owns_gesture_params() {
-        return;
-    }
-    update(|s| s.lift_grace_ms = ms.min(settings::MAX_GRACE_MS));
 }
 
 fn gesture_params(s: &TouchSettings) -> GestureParams {
@@ -247,7 +238,8 @@ fn update(edit: impl FnOnce(&mut TouchSettings)) {
     GAMEPLAY_GESTURES.store(live.gameplay_gestures, Ordering::Release);
     GAMEPLAY_LANE_GESTURES.store(live.gameplay_lane_gestures, Ordering::Release);
     feedback::configure(live.feedback, live.cursor);
-    if owns_gesture_params() {
+    pad::set_look(live.pad_scale, live.pad_opacity, live.pad_arrows);
+    if ACTIVE.load(Ordering::Acquire) {
         touch_input::set_params(gesture_params(&live));
     }
     persist(&live);
@@ -315,7 +307,7 @@ fn register_menu_rows(s: &TouchSettings) {
     grace(
         MENU_ROW_KEYS[4],
         "Lift Grace",
-        "Touch lift grace (ms): a re-touch this soon after lifting continues the same touch (IR-frame flutter). Shared with SMX Touch Debounce.",
+        "Touch lift grace (ms): a re-touch this soon after lifting continues the same touch (IR-frame flutter on SMX cabinets). 0 = off.",
         s.lift_grace_ms,
         |s, v| s.lift_grace_ms = v,
     );
@@ -339,6 +331,48 @@ fn register_menu_rows(s: &TouchSettings) {
         "During a song: drag up / down on your half to put the lane cover's edge under your finger; a two-finger tap (or right click) shows / hides it.",
         s.gameplay_lane_gestures,
         |s, v| s.gameplay_lane_gestures = v,
+    );
+    let percent = |key: &str,
+                   label: &str,
+                   hint: &str,
+                   (min, max): (i32, i32),
+                   initial: i32,
+                   f: fn(&mut TouchSettings, i32)| {
+        mod_menu::register_scalar_row(mod_menu::ScalarRowSpec {
+            key: key.to_string(),
+            label: label.to_string(),
+            hint: hint.to_string(),
+            parent_row_key: Some(MOD_ID.to_string()),
+            min,
+            max,
+            step_fine: 5,
+            step_coarse: 25,
+            initial,
+            on_change: Arc::new(move |v| update(|s| f(s, v.clamp(min, max)))),
+        });
+    };
+    percent(
+        MENU_ROW_KEYS[8],
+        "Pad Scale",
+        "Touch pad size (%): the pad and the TEST-menu buttons grow from their screen corners toward the center.",
+        settings::PAD_SCALE_RANGE,
+        s.pad_scale,
+        |s, v| s.pad_scale = v,
+    );
+    percent(
+        MENU_ROW_KEYS[9],
+        "Pad Opacity",
+        "How opaque the touch pad and the TEST-menu buttons draw (%).",
+        settings::PAD_OPACITY_RANGE,
+        s.pad_opacity,
+        |s, v| s.pad_opacity = v,
+    );
+    on_off(
+        MENU_ROW_KEYS[10],
+        "Pad Arrows",
+        "Add UP / DOWN / LEFT / RIGHT / START buttons to the touch pad (in that player's bottom corner).",
+        s.pad_arrows,
+        |s, v| s.pad_arrows = v,
     );
 }
 
@@ -427,7 +461,7 @@ fn pad_config(section: Option<&serde_json::Value>, s: &TouchSettings) -> pad::Pa
         let Some(id) = id else {
             continue;
         };
-        *card = smx_hardware::overlay_model::parse_card_id(id);
+        *card = pad_model::parse_card_id(id);
         if card.is_none() {
             log_warn!(
                 "TouchControls: P{} card id is not 16 hex chars -- touch pad INSERT CARD off",
@@ -435,13 +469,22 @@ fn pad_config(section: Option<&serde_json::Value>, s: &TouchSettings) -> pad::Pa
             );
         }
     }
-    let smx = smx_hardware::config::load();
     pad::PadConfig {
         shuffle: s.pin_pad_shuffle,
-        arrows: s.pad_arrows,
         cards,
-        smx_scale_pct: smx.overlay_scale,
-        smx_opacity_pct: (smx.overlay_opacity * 100.0).round() as i32,
+    }
+}
+
+/// The retired SMX overlay's values in the `smx_hardware` section (the
+/// starting values of `pad_scale` / `pad_opacity` / `lift_grace_ms`).
+fn smx_legacy(config: Option<&mod_config::ConfigFile>) -> SmxLegacy {
+    let Some(smx) = config.and_then(|c| c.smx_hardware.as_ref()) else {
+        return SmxLegacy::default();
+    };
+    SmxLegacy {
+        overlay_scale: smx.overlay_scale,
+        overlay_opacity: smx.overlay_opacity,
+        touch_debounce_ms: smx.touch_debounce_ms,
     }
 }
 
@@ -487,7 +530,9 @@ impl Mod for TouchControlsMod {
             .map(|c| mod_enabled_in_config(&c.mods, "smx-hardware"))
             .unwrap_or(false);
         let section = config.and_then(|c| c.touch_controls.clone());
-        let s = settings::load(section.as_ref(), smx_enabled);
+        let legacy = smx_legacy(config);
+        let s = settings::load_migrating(section.as_ref(), smx_enabled, &legacy);
+        let migrated = settings::migrates(section.as_ref(), &legacy);
         let pad_cfg = pad_config(section.as_ref(), &s);
         if let Ok(mut snap) = SNAPSHOT.lock() {
             *snap = section;
@@ -499,8 +544,8 @@ impl Mod for TouchControlsMod {
         GAMEPLAY_GESTURES.store(s.gameplay_gestures, Ordering::Release);
         GAMEPLAY_LANE_GESTURES.store(s.gameplay_lane_gestures, Ordering::Release);
         OPERATOR_ACTIONS.store(s.operator_actions, Ordering::Release);
+        pad::set_look(s.pad_scale, s.pad_opacity, s.pad_arrows);
 
-        OWNS_PARAMS.store(true, Ordering::Release);
         touch_input::set_params(gesture_params(&s));
         touch_input::set_log_input(s.log_input || touch_input::env_log_input());
         touch_input::set_debug_input(s.debug_input_file);
@@ -516,13 +561,22 @@ impl Mod for TouchControlsMod {
         widgets::activate();
         register_menu_rows(&s);
         register_utility_rows();
+        if migrated {
+            // Record the retired SMX overlay's scale / opacity / debounce
+            // here: the `smx_hardware` writer no longer carries them.
+            persist(&s);
+            log_info!("TouchControls: pad scale / opacity / lift grace taken from the old SMX overlay settings");
+        }
 
         ACTIVE.store(true, Ordering::Release);
         log_info!(
-            "TouchControls: enabled (mouse_is_touchscreen={}, lift_grace={} ms, mouse_lift_grace={} ms, log_input={}, operator_actions={})",
+            "TouchControls: enabled (mouse_is_touchscreen={}, lift_grace={} ms, mouse_lift_grace={} ms, pad scale={}% opacity={}% arrows={}, log_input={}, operator_actions={})",
             s.mouse_is_touchscreen,
             s.lift_grace_ms,
             s.mouse_lift_grace_ms,
+            s.pad_scale,
+            s.pad_opacity,
+            s.pad_arrows,
             touch_input::log_input(),
             s.operator_actions
         );
@@ -539,8 +593,7 @@ impl Mod for TouchControlsMod {
         diagnostics::shutdown();
         feedback::shutdown();
         widgets::shutdown();
-        OWNS_PARAMS.store(false, Ordering::Release);
-        smx_hardware::touch::reapply_params();
+        touch_input::set_params(GestureParams::default());
         touch_input::set_log_input(touch_input::env_log_input());
         touch_input::set_debug_input(false);
         ACTIVE.store(false, Ordering::Release);

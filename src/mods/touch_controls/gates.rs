@@ -80,7 +80,7 @@ pub const ADVANCE_SCENES: [i32; 19] = [
 /// The stage-result detail screens (the results controller, R57).
 pub const RESULTS_SCENES: [i32; 2] = [RESULTS_DETAIL, MATCHING_RESULTS_DETAIL];
 
-/// Screens v1 never acts on (cabinet buttons and the SMX overlay only).
+/// Screens v1 never acts on (cabinet buttons and the touch pad only).
 pub const NEVER_SCENES: [i32; 3] = [EAM_ENTRY, MODE_SELECT, LANGUAGE_SELECT];
 
 /// The router's gate verdict for one event.

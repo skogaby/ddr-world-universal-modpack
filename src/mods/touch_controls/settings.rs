@@ -1,7 +1,7 @@
 //! The `touch_controls` config section (design R3, §5.5).
 //!
 //! [`load`] reads the section with defaults and clamps; [`section_json`]
-//! writes it back whole: the eight DLL-written keys ([`DLL_KEYS`]) from the
+//! writes it back whole: the DLL-written keys ([`DLL_KEYS`]) from the
 //! live settings, every other key of the enable-time snapshot — the
 //! operator-only keys ([`OPERATOR_KEYS`]) and any key a later version adds —
 //! carried through unchanged, so a mod-menu edit never drops them.
@@ -11,13 +11,23 @@
 //! the SMX IR frame usually reaches the game as a mouse (Wine, mouse-mode
 //! frames) and needs the touch lift grace and slop.
 //!
+//! **Migration from the retired SMX touch overlay (R100).** The touch pad's
+//! scale and opacity (`pad_scale` / `pad_opacity`) and the touch lift grace
+//! (`lift_grace_ms`), when absent, start from the `smx_hardware` section's
+//! old `overlay_scale` / `overlay_opacity` / `touch_debounce_ms`
+//! ([`SmxLegacy`], read by [`load_migrating`]), else the defaults. The mod
+//! writes its section once at enable when [`migrates`] says an old value
+//! was taken, so the values survive the `smx_hardware` writer dropping the
+//! old keys. `pad_arrows` (the pad's U / D / L / R /
+//! START cluster) was operator-only and is now DLL-written (a row).
+//!
 //! Pure (`serde_json` only, no `crate::` imports); mounted by
 //! `scripts/validate_touch_controls.sh`.
 
 use serde_json::{Map, Value};
 
 /// Keys the DLL writes (every mod-menu edit rewrites all of them).
-pub const DLL_KEYS: [&str; 8] = [
+pub const DLL_KEYS: [&str; 11] = [
     "feedback",
     "cursor",
     "right_click_back",
@@ -26,10 +36,13 @@ pub const DLL_KEYS: [&str; 8] = [
     "mouse_lift_grace_ms",
     "gameplay_gestures",
     "gameplay_lane_gestures",
+    "pad_scale",
+    "pad_opacity",
+    "pad_arrows",
 ];
 
 /// Keys only the operator writes (read, carried through, never written).
-pub const OPERATOR_KEYS: [&str; 15] = [
+pub const OPERATOR_KEYS: [&str; 14] = [
     "tap_slop_px",
     "mouse_slop_px",
     "long_press_ms",
@@ -43,12 +56,45 @@ pub const OPERATOR_KEYS: [&str; 15] = [
     "p1card",
     "p2card",
     "pin_pad_shuffle",
-    "pad_arrows",
     "operator_actions",
 ];
 
 /// Lift graces are clamped to this (ms).
 pub const MAX_GRACE_MS: u32 = 1000;
+/// The touch pad's scale range (percent; 100 = the authored layout) and
+/// default (the SMX overlay's).
+pub const PAD_SCALE_RANGE: (i32, i32) = (50, 150);
+pub const DEFAULT_PAD_SCALE: i32 = 100;
+/// The touch pad's opacity range (percent) and default (the SMX overlay's).
+pub const PAD_OPACITY_RANGE: (i32, i32) = (10, 100);
+pub const DEFAULT_PAD_OPACITY: i32 = 60;
+
+/// The retired SMX overlay's settings (`smx_hardware.overlay_scale` percent,
+/// `overlay_opacity` 0..=1, `touch_debounce_ms`): the starting values of
+/// `pad_scale`, `pad_opacity` and `lift_grace_ms` while those are absent.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct SmxLegacy {
+    pub overlay_scale: Option<i32>,
+    pub overlay_opacity: Option<f32>,
+    pub touch_debounce_ms: Option<u32>,
+}
+
+impl SmxLegacy {
+    fn pad_scale(&self) -> Option<i32> {
+        self.overlay_scale
+            .map(|v| v.clamp(PAD_SCALE_RANGE.0, PAD_SCALE_RANGE.1))
+    }
+
+    fn pad_opacity(&self) -> Option<i32> {
+        self.overlay_opacity
+            .filter(|v| v.is_finite())
+            .map(|v| ((v * 100.0).round() as i32).clamp(PAD_OPACITY_RANGE.0, PAD_OPACITY_RANGE.1))
+    }
+
+    fn lift_grace_ms(&self) -> Option<u32> {
+        self.touch_debounce_ms.map(|v| v.min(MAX_GRACE_MS))
+    }
+}
 
 /// Effective settings.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -62,6 +108,13 @@ pub struct TouchSettings {
     pub gameplay_gestures: bool,
     /// Lane cover by touch during a song (sweep G-P2-6; opt-in).
     pub gameplay_lane_gestures: bool,
+    /// The touch pad's (and the operator-menu clusters') scale percent.
+    pub pad_scale: i32,
+    /// The touch pad's (and the operator-menu clusters') opacity percent.
+    pub pad_opacity: i32,
+    /// The touch pad's U / D / L / R / START cluster (G-P0-2 / G-P2-11;
+    /// the on-screen fallback for menu buttons, R100).
+    pub pad_arrows: bool,
     pub tap_slop_px: f32,
     pub mouse_slop_px: f32,
     pub long_press_ms: u32,
@@ -79,8 +132,6 @@ pub struct TouchSettings {
     pub afp_inspector: bool,
     /// Shuffle the touch pad's digits per PIN step (E4).
     pub pin_pad_shuffle: bool,
-    /// The touch pad's U / D / L / R / START cluster (G-P0-2 / G-P2-11).
-    pub pad_arrows: bool,
     /// The operator rows "Insert Coin" / "Service Credit" / "Open Test
     /// Menu" (sweep G-P0-1; off unless the operator sets it).
     pub operator_actions: bool,
@@ -98,6 +149,9 @@ impl TouchSettings {
             mouse_lift_grace_ms: 0,
             gameplay_gestures: true,
             gameplay_lane_gestures: false,
+            pad_scale: DEFAULT_PAD_SCALE,
+            pad_opacity: DEFAULT_PAD_OPACITY,
+            pad_arrows: false,
             tap_slop_px: 20.0,
             mouse_slop_px: 8.0,
             long_press_ms: 500,
@@ -109,7 +163,6 @@ impl TouchSettings {
             debug_tap_log: false,
             afp_inspector: false,
             pin_pad_shuffle: false,
-            pad_arrows: false,
             operator_actions: false,
         }
     }
@@ -126,6 +179,13 @@ fn get_u32(s: &Map<String, Value>, key: &str, default: u32, lo: u32, hi: u32) ->
     }
 }
 
+fn get_i32(s: &Map<String, Value>, key: &str, default: i32, lo: i32, hi: i32) -> i32 {
+    match s.get(key).and_then(Value::as_i64) {
+        Some(v) => v.clamp(i64::from(lo), i64::from(hi)) as i32,
+        None => default,
+    }
+}
+
 fn get_f32(s: &Map<String, Value>, key: &str, default: f32, lo: f32, hi: f32) -> f32 {
     match s.get(key).and_then(Value::as_f64) {
         Some(v) if v.is_finite() => (v as f32).clamp(lo, hi),
@@ -135,7 +195,26 @@ fn get_f32(s: &Map<String, Value>, key: &str, default: f32, lo: f32, hi: f32) ->
 
 /// Read the section (`None` / not an object = all defaults).
 pub fn load(section: Option<&Value>, smx_enabled: bool) -> TouchSettings {
-    let d = TouchSettings::defaults(smx_enabled);
+    load_migrating(section, smx_enabled, &SmxLegacy::default())
+}
+
+/// [`load`], with the retired SMX overlay's values as the defaults of the
+/// keys that replaced them (see the module docs).
+pub fn load_migrating(
+    section: Option<&Value>,
+    smx_enabled: bool,
+    legacy: &SmxLegacy,
+) -> TouchSettings {
+    let mut d = TouchSettings::defaults(smx_enabled);
+    if let Some(v) = legacy.pad_scale() {
+        d.pad_scale = v;
+    }
+    if let Some(v) = legacy.pad_opacity() {
+        d.pad_opacity = v;
+    }
+    if let Some(v) = legacy.lift_grace_ms() {
+        d.lift_grace_ms = v;
+    }
     let Some(s) = section.and_then(Value::as_object) else {
         return d;
     };
@@ -154,6 +233,21 @@ pub fn load(section: Option<&Value>, smx_enabled: bool) -> TouchSettings {
         ),
         gameplay_gestures: get_bool(s, "gameplay_gestures", d.gameplay_gestures),
         gameplay_lane_gestures: get_bool(s, "gameplay_lane_gestures", d.gameplay_lane_gestures),
+        pad_scale: get_i32(
+            s,
+            "pad_scale",
+            d.pad_scale,
+            PAD_SCALE_RANGE.0,
+            PAD_SCALE_RANGE.1,
+        ),
+        pad_opacity: get_i32(
+            s,
+            "pad_opacity",
+            d.pad_opacity,
+            PAD_OPACITY_RANGE.0,
+            PAD_OPACITY_RANGE.1,
+        ),
+        pad_arrows: get_bool(s, "pad_arrows", d.pad_arrows),
         tap_slop_px: get_f32(s, "tap_slop_px", d.tap_slop_px, 1.0, 200.0),
         mouse_slop_px: get_f32(s, "mouse_slop_px", d.mouse_slop_px, 1.0, 200.0),
         long_press_ms: get_u32(s, "long_press_ms", d.long_press_ms, 100, 5000),
@@ -171,7 +265,6 @@ pub fn load(section: Option<&Value>, smx_enabled: bool) -> TouchSettings {
         debug_tap_log: get_bool(s, "debug_tap_log", d.debug_tap_log),
         afp_inspector: get_bool(s, "afp_inspector", d.afp_inspector),
         pin_pad_shuffle: get_bool(s, "pin_pad_shuffle", d.pin_pad_shuffle),
-        pad_arrows: get_bool(s, "pad_arrows", d.pad_arrows),
         operator_actions: get_bool(s, "operator_actions", d.operator_actions),
     }
 }
@@ -191,6 +284,19 @@ pub fn card_ids(section: Option<&Value>, fallback: [Option<String>; 2]) -> [Opti
     };
     let [f1, f2] = fallback;
     [own("p1card").or(f1), own("p2card").or(f2)]
+}
+
+/// Whether [`load_migrating`] takes an old SMX value for a key this section
+/// lacks (the mod then writes the section once, recording it).
+pub fn migrates(section: Option<&Value>, legacy: &SmxLegacy) -> bool {
+    let absent = |key: &str| {
+        section
+            .and_then(Value::as_object)
+            .map_or(true, |s| !s.contains_key(key))
+    };
+    (legacy.pad_scale().is_some() && absent("pad_scale"))
+        || (legacy.pad_opacity().is_some() && absent("pad_opacity"))
+        || (legacy.lift_grace_ms().is_some() && absent("lift_grace_ms"))
 }
 
 /// The whole section to write: DLL keys from `live`, every other key of
@@ -227,6 +333,9 @@ pub fn section_json(live: &TouchSettings, snapshot: Option<&Value>) -> Value {
         "gameplay_lane_gestures".into(),
         Value::Bool(live.gameplay_lane_gestures),
     );
+    out.insert("pad_scale".into(), Value::from(live.pad_scale));
+    out.insert("pad_opacity".into(), Value::from(live.pad_opacity));
+    out.insert("pad_arrows".into(), Value::Bool(live.pad_arrows));
     Value::Object(out)
 }
 
@@ -249,6 +358,102 @@ mod tests {
         assert_eq!((d.tap_slop_px, d.mouse_slop_px), (20.0, 8.0));
         assert_eq!((d.long_press_ms, d.fling_min_px_s), (500, 800.0));
         assert_eq!(d.wheel_rows_per_notch, 1);
+        assert_eq!((d.pad_scale, d.pad_opacity), (100, 60));
+    }
+
+    #[test]
+    fn pad_and_grace_migrate_from_the_smx_overlay() {
+        let legacy = SmxLegacy {
+            overlay_scale: Some(90),
+            overlay_opacity: Some(0.75),
+            touch_debounce_ms: Some(200),
+        };
+        for section in [None, Some(json!({})), Some(json!({ "feedback": false }))] {
+            let v = load_migrating(section.as_ref(), true, &legacy);
+            assert_eq!((v.pad_scale, v.pad_opacity, v.lift_grace_ms), (90, 75, 200));
+            assert!(!v.pad_arrows);
+        }
+        // Each key of this section wins over its old SMX value.
+        let s = json!({ "pad_scale": 120, "pad_opacity": 40, "lift_grace_ms": 0 });
+        let v = load_migrating(Some(&s), true, &legacy);
+        assert_eq!((v.pad_scale, v.pad_opacity, v.lift_grace_ms), (120, 40, 0));
+        // Only the absent ones migrate.
+        let s = json!({ "pad_opacity": 100 });
+        let v = load_migrating(Some(&s), true, &legacy);
+        assert_eq!(
+            (v.pad_scale, v.pad_opacity, v.lift_grace_ms),
+            (90, 100, 200)
+        );
+        // Old values are clamped to the new ranges.
+        let wild = SmxLegacy {
+            overlay_scale: Some(400),
+            overlay_opacity: Some(0.01),
+            touch_debounce_ms: Some(5000),
+        };
+        let v = load_migrating(None, false, &wild);
+        assert_eq!(
+            (v.pad_scale, v.pad_opacity, v.lift_grace_ms),
+            (150, 10, MAX_GRACE_MS)
+        );
+        let nan = SmxLegacy {
+            overlay_opacity: Some(f32::NAN),
+            ..SmxLegacy::default()
+        };
+        assert_eq!(load_migrating(None, false, &nan).pad_opacity, 60);
+        // No old values: the defaults.
+        assert_eq!(
+            load_migrating(None, false, &SmxLegacy::default()),
+            TouchSettings::defaults(false)
+        );
+    }
+
+    #[test]
+    fn migration_write_only_when_an_old_value_is_taken() {
+        let legacy = SmxLegacy {
+            overlay_scale: Some(90),
+            ..SmxLegacy::default()
+        };
+        assert!(migrates(None, &legacy));
+        assert!(migrates(Some(&json!({ "feedback": true })), &legacy));
+        assert!(!migrates(Some(&json!({ "pad_scale": 100 })), &legacy));
+        assert!(!migrates(None, &SmxLegacy::default()));
+        let grace = SmxLegacy {
+            touch_debounce_ms: Some(150),
+            ..SmxLegacy::default()
+        };
+        assert!(migrates(Some(&json!({ "pad_scale": 100 })), &grace));
+        assert!(!migrates(Some(&json!({ "lift_grace_ms": 0 })), &grace));
+        // A NaN opacity is not a value.
+        let nan = SmxLegacy {
+            overlay_opacity: Some(f32::NAN),
+            ..SmxLegacy::default()
+        };
+        assert!(!migrates(None, &nan));
+    }
+
+    #[test]
+    fn pad_keys_are_read_clamped_and_written() {
+        let s = json!({ "pad_scale": 10, "pad_opacity": 400, "pad_arrows": true });
+        let v = load(Some(&s), false);
+        assert_eq!((v.pad_scale, v.pad_opacity), (50, 100));
+        assert!(v.pad_arrows);
+        let out = section_json(&v, Some(&s));
+        assert_eq!(out["pad_scale"], json!(50));
+        assert_eq!(out["pad_opacity"], json!(100));
+        assert_eq!(out["pad_arrows"], json!(true));
+        // A write records the migrated values, so they stop following the
+        // SMX section.
+        let legacy = SmxLegacy {
+            overlay_scale: Some(80),
+            overlay_opacity: Some(0.5),
+            touch_debounce_ms: Some(250),
+        };
+        let migrated = load_migrating(None, true, &legacy);
+        let out = section_json(&migrated, None);
+        assert_eq!(out["pad_scale"], json!(80));
+        assert_eq!(out["pad_opacity"], json!(50));
+        assert_eq!(out["lift_grace_ms"], json!(250));
+        assert_eq!(load(Some(&out), true), migrated);
     }
 
     #[test]

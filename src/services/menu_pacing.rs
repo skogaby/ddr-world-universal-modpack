@@ -30,7 +30,8 @@
 
 use std::collections::VecDeque;
 
-/// A menu button, in `input_manager::inject_slot::MENU_*` order.
+/// A menu button, in `input_manager`'s menu-byte order (Start, Up, Down,
+/// Left, Right).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuButton {
     Start,
@@ -49,7 +50,7 @@ impl MenuButton {
         MenuButton::Right,
     ];
 
-    /// The `inject_slot::MENU_*` index.
+    /// The index into `input_manager`'s per-button tables.
     pub fn index(self) -> usize {
         match self {
             MenuButton::Start => 0,
@@ -674,8 +675,8 @@ mod tests {
     }
 
     #[test]
-    fn buttons_map_to_inject_slots() {
-        // input_manager::inject_slot::MENU_START..MENU_RIGHT = 0..=4.
+    fn buttons_map_to_menu_byte_order() {
+        // input_manager's MENU_EDGE_OFFSETS / MENU_DIGEST_MASK rows = 0..=4.
         let idx: Vec<usize> = MenuButton::ALL.iter().map(|b| b.index()).collect();
         assert_eq!(idx, vec![0, 1, 2, 3, 4]);
         assert_eq!(MenuButton::Up.opposite(), Some(MenuButton::Down));

@@ -9,7 +9,7 @@
 //!   so the client is a caption shorter and offset from the screen origin
 //!   while the image covers the whole monitor: when the outer window rect
 //!   covers the monitor, the area is the monitor rect (the rule
-//!   `smx_hardware`'s overlay established on the cabinet).
+//!   the retired SMX touch overlay established on the cabinet).
 //! - **The present mode** the engine's letterbox function was given
 //!   (`custom_resolution` publishes it; 16:9 when unknown):
 //!

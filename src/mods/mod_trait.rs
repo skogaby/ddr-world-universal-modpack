@@ -40,65 +40,10 @@ use std::collections::HashMap;
 /// first so faster hooks land sooner; these enable last.
 const LATE_BINDING_MODS: &[&str] = &["folder-expansion", "webui-options"];
 
-/// Mods that default OFF when absent from the config `mods` map (every
-/// other mod defaults ON). Three families belong here:
-/// * hardware-specific mods that are meaningless — or actively wrong — on
-///   cabinets without that hardware (`smx-hardware`);
-/// * pure-preference mods that REMOVE stock information an operator may
-///   rely on (`hide-bottom-text` blanks the credit / PASELI / ONLINE
-///   readouts) — a fresh install must keep those until the operator opts in;
-/// * input mods that change what a touch or click on the game window does
-///   (`touch-controls`) — off until the operator opts in (design R1).
-///
-/// (`gameplay-timing-fixes` sat here for its first cabinet build; promoted to
-/// default ON 2026-09-10 once the tester run confirmed it — maintainer
-/// decision. `ddr-selection` sat here through its phased rebuild; promoted
-/// to default ON 2026-09-25 — maintainer decision; it changes nothing until a
-/// player picks an era on its option row.)
-pub const DEFAULT_OFF_MODS: &[&str] = &[
-    "smx-hardware",
-    "hide-bottom-text",
-    "background-dancers",
-    "touch-controls",
-];
-
-/// Whether a mod is enabled by the config `mods` map (or its default when
-/// the key is absent). The same rule `enable_with_config` applies; exposed so
-/// boot-time services that must install BEFORE the registry exists (the audio
-/// clock's XACT seams land in the pre-Initialize factory window) can honour
-/// the mod toggle.
-pub fn mod_enabled_in_config(config: &HashMap<String, bool>, id: &str) -> bool {
-    toggle_in_config(config, id) || forced_on_by(config, id).is_some()
-}
-
-/// `(owner, dependency)`: while `owner` is enabled, `dependency` is enabled
-/// whatever its own toggle says, because the owner cannot work without it
-/// (StepMania Packs' only wheel entry point is its STEPMANIA folder, which
-/// `folder-expansion` builds — with that mod off the folder never exists and,
-/// the exclusion hooks being its too, the songs spill into ALL MUSIC; its
-/// songs carry the STEPMANIA series value, which only `series-expansion`
-/// teaches the game about).
-const FORCED_DEPENDENCIES: &[(&str, &str)] = &[
-    ("stepmania-packs", "folder-expansion"),
-    ("stepmania-packs", "series-expansion"),
-];
-
-/// The mod's own toggle (or its default when the key is absent).
-fn toggle_in_config(config: &HashMap<String, bool>, id: &str) -> bool {
-    let default_on = !DEFAULT_OFF_MODS.contains(&id);
-    config.get(id).copied().unwrap_or(default_on)
-}
-
-/// The enabled mod that overrides `id`'s own OFF toggle, if any.
-fn forced_on_by(config: &HashMap<String, bool>, id: &str) -> Option<&'static str> {
-    if toggle_in_config(config, id) {
-        return None;
-    }
-    FORCED_DEPENDENCIES
-        .iter()
-        .find(|(owner, dep)| *dep == id && toggle_in_config(config, owner))
-        .map(|(owner, _)| *owner)
-}
+// The config toggle rule (defaults, forced dependencies) is pure and
+// harness-tested in `mod_toggles`.
+pub use super::mod_toggles::mod_enabled_in_config;
+use super::mod_toggles::{boot_intent, forced_on_by};
 
 /// Context passed to mods during initialization. Provides read-only access
 /// to the game module (base address, size) and resolved function signatures.
@@ -325,6 +270,12 @@ impl ModRegistry {
                     );
                 }
                 self.enable(&id);
+                // A forced enable is not the operator's intent: keep the
+                // mod's own toggle, or the next menu toggle would persist it
+                // as ON (and it would stay on after its owner is turned off).
+                if let Some(entry) = self.mods.iter_mut().find(|e| e.mod_impl.id() == id) {
+                    entry.requested = boot_intent(config, &id);
+                }
             }
         }
     }

@@ -48,6 +48,7 @@ signatures changed → the step's harness legs green.
 - [x] Step 27: Tappable operator-menu rows (Amendment 5: R85)
 - [x] Step 28: Operator instant select + exit hints; SMX-complete touch pad (Amendment 6: R90–R92)
 - [x] Step 29: Direct options-tab jump; lane cover by direct drag (Amendment 6: R93, R94)
+- [x] Step 30: Retire the SMX touch overlay; SMX forces touch-controls on (Amendment 7: R100, R101)
 - [x] Step 99: Final live playtest (one agent run, full touch-only session) and morning report
 
 ---
@@ -609,6 +610,18 @@ Each listed step also delivers these gap ids (details, routes and derivations in
 **Integration.** `ui_tree` tab jump + actuation command; `services::lane_cover` requested by touch controls; gameplay controller + router.
 
 **Demo.** Tap tab 5 from tab 1: tab 5 appears with no intermediate tab. Mid-song with SUDDEN+ drag the cover edge up and down under a finger.
+
+## Step 30: Retire the SMX touch overlay; SMX forces touch-controls on (Amendment 7: R100, R101)
+
+**Objective.** One touch layer: `smx-hardware` keeps stage pads, stage + cabinet lights and the Gold-cabinet force; its touch overlay is gone and `touch-controls` (forced on while `smx-hardware` is enabled) owns the pad, its look, scale / opacity, card ids and lift grace.
+
+**Guidance.** R101: `FORCED_DEPENDENCIES` gains `("smx-hardware", "touch-controls")` (one-way); a forced enable must not record the dependency's intent as ON (the next menu toggle would persist it). The rule moves into a pure, harness-mounted file. R100: delete the overlay (drawing, consumer, buttons, rows, `pinpad_visible`); `smx_hardware`'s writer stops emitting the overlay keys (old keys in configs are ignored); `input_inject` feeds panels only and `input_manager`'s provider slots shrink to the four panels (menu / pinpad / card for touch come from the producer API). Move `overlay_model.rs` → `touch_controls/pad_model.rs`, `overlay_atlas.rs` → `touch_controls/pad_atlas.rs`, `gen_smx_overlay_atlas.py` → `gen_touch_pad_atlas.py`, the PNG → `data_mods/touch_controls/touch_pad_atlas.png` (pixels byte-identical; the stem follows the basename). `touch_controls` gains DLL-written `pad_scale`, `pad_opacity`, `pad_arrows` (rows "Pad Scale", "Pad Opacity", "Pad Arrows", live) — absent → `smx_hardware.overlay_scale` / `overlay_opacity`, else defaults; `lift_grace_ms` absent → `smx_hardware.touch_debounce_ms`; card ids keep the `smx_hardware` fallback. Docs: README SMX + Touch Controls, `docs/smx_hardware_research.md`.
+
+**Tests.** The forced-dependency rule (owner on / off, one-way, intent), the settings migration (each fallback, explicit values win, the writer emits every DLL key), the pad layout suites against the moved model.
+
+**Integration.** Mod registry boot enable; touch-controls settings / rows / pad / widgets / operator clusters; smx_hardware enable / disable / writer; input_manager provider.
+
+**Demo.** With `smx-hardware` on and `touch-controls` off in the config: touch-controls runs, no SMX overlay is drawn, a lower-corner hold shows the pad at the old overlay scale / opacity, INSERT CARD works from the old card id.
 
 ## Step 99: Final live playtest and morning report
 

@@ -2,7 +2,8 @@
 # Offline validation for the mod-menu pure layers
 # (`src/mods/mod_menu/` — the rewritten menu's row model, tab builders, and
 # navigation state machine, the shared layout geometry and the touch hit map;
-# growing as later steps add pure modules).
+# growing as later steps add pure modules) and the registry's config toggle
+# rule (`src/mods/mod_toggles.rs`: defaults, forced dependencies).
 #
 # Usage:
 #   ./scripts/validate_mod_menu.sh
@@ -29,6 +30,8 @@ MODULES=(model.rs chrome.rs theme.rs layout.rs touch_map.rs)
 for f in "${MODULES[@]}"; do
   [[ -r "$MOD_SRC/$f" ]] || die "module source missing: src/mods/mod_menu/$f"
 done
+TOGGLES_SRC="$REPO_ROOT/src/mods/mod_toggles.rs"
+[[ -r "$TOGGLES_SRC" ]] || die "module source missing: src/mods/mod_toggles.rs"
 
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
@@ -60,6 +63,9 @@ mkdir -p "$TMP/src"
     echo "#[path = \"$MOD_SRC/$f\"]"
     echo "pub mod $name;"
   done
+  # The registry's config toggle rule (defaults, forced dependencies).
+  echo "#[path = \"$TOGGLES_SRC\"]"
+  echo "pub mod mod_toggles;"
 } >"$TMP/src/lib.rs"
 
 note "running pure module tests (${MODULES[*]})"

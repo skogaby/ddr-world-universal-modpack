@@ -1,23 +1,18 @@
-//! Touch-overlay button model — pure geometry and hit-testing (no game
-//! state, no IO). Ported from SpiceManiaX's `overlay_utils.cpp` /
-//! `overlay_button.h` (same 1280×720 coordinate space and layout math, so
-//! the button positions match what the maintainer's cabinet ran for years),
-//! with two fixes over the original:
+//! The touch pad's button model — pure geometry (no game state, no IO;
+//! `scripts/validate_touch_controls.sh` mounts it).
 //!
-//! - Hit-testing here is a plain point-in-(rotated-)rect check (SpiceManiaX
-//!   round-tripped through cached Direct2D geometry objects).
-//! - The model knows nothing about press state; callers track presses per
-//!   touch contact so a release OUTSIDE a button still releases the button
-//!   it pressed (SpiceManiaX hit-tested the release point — a drag off a
-//!   button left it stuck pressed).
-//!
-//! Button identity: `bit` is the button's index into the per-player shared
-//! state bitmask (`overlay::HELD`), stable across rebuilds:
-//! 0..=4 menu (Start/Up/Down/Left/Right — matching `inject_slot::MENU_*`),
-//! 5..=16 pinpad (bit = 5 + 10-key buffer index), 17 card-in, 18 toggle.
+//! This is the retired SMX touch overlay's model (Amendment 7 / R100 moved
+//! it here from `smx_hardware`, unchanged): ported from SpiceManiaX's
+//! `overlay_utils.cpp` / `overlay_button.h` in the same 1280×720 coordinate
+//! space with the same layout math, so the buttons land on the pixels the
+//! maintainer's cabinet ran for years. [`super::pad_logic`] lays the touch
+//! pad out over it (R80 / R92) and `controllers::operator_logic` the
+//! operator-menu clusters (R84); both scale it about each cluster's screen
+//! corner ([`Button::anchor`]) by the "Pad Scale" setting. Clusters: per
+//! player a menu-nav cluster (U / D / L / R diamonds + START, bottom corner)
+//! and a top stack (HIDE OVERLAY, INSERT CARD, the pinpad).
 
-/// Menu-nav button index — matches `input_manager::inject_slot::MENU_*`
-/// order (Start, Up, Down, Left, Right).
+/// Menu-nav button (Start, Up, Down, Left, Right — `menu_pacing`'s order).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum MenuButton {
     Start = 0,
@@ -29,30 +24,21 @@ pub enum MenuButton {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum ButtonKind {
-    /// Menu navigation (injected additively into the ark menu-button bytes).
+    /// Menu navigation.
     Menu(MenuButton),
     /// Pinpad key; payload = the `arkMDXGet10Key` buffer index
     /// (0..=9 digits, 10 = "00", 11 = decimal point).
     Pinpad(u8),
-    /// Insert-card (fires a one-shot card scan episode on press).
+    /// Insert-card (a one-shot card scan).
     CardIn,
-    /// Per-player overlay show/hide toggle (local, never injected).
+    /// Per-player HIDE OVERLAY (hides that player's pad).
     Visibility,
 }
-
-/// Shared-state bit indices (see module docs).
-pub const BIT_MENU_BASE: u32 = 0;
-pub const BIT_PINPAD_BASE: u32 = 5;
-pub const BIT_CARD_IN: u32 = 17;
-pub const BIT_VISIBILITY: u32 = 18;
-pub const BIT_COUNT: usize = 19;
 
 #[derive(Clone, Debug)]
 pub struct Button {
     pub player: usize,
     pub kind: ButtonKind,
-    /// Shared-state bit index (see module docs).
-    pub bit: u32,
     /// Label text ("" = unlabeled — the rotated menu diamonds).
     pub label: &'static str,
     pub cx: f32,
@@ -62,7 +48,7 @@ pub struct Button {
     /// Rotated 45° about its center (the menu-nav diamonds).
     pub rotated: bool,
     /// The button's CLUSTER ANCHOR — the screen corner its cluster scales
-    /// about (overlay-scale setting): clusters grow toward screen center
+    /// about (the pad scale): clusters grow toward screen center
     /// and shrink toward their corner. Pinpad/utility clusters anchor at
     /// the top corners, menu-nav clusters at the bottom corners.
     pub anchor: [f32; 2],
@@ -70,7 +56,7 @@ pub struct Button {
 
 impl Button {
     /// The four corner points tracing the button's perimeter (quad order)
-    /// at overlay scale `scale` (1.0 = authored layout), optionally
+    /// at scale `scale` (1.0 = authored layout), optionally
     /// inflated by `inflate` px per side in AUTHORED units (scaled with
     /// the button). The scale transform is about the cluster anchor:
     /// `p' = anchor + (p - anchor) * scale`.
@@ -97,27 +83,6 @@ impl Button {
             ];
         }
         out
-    }
-
-    /// Point-in-(rotated-)rect test in the 1280×720 model space at
-    /// overlay scale `scale` (inverse-maps the point about the cluster
-    /// anchor, then tests the authored geometry).
-    pub fn contains(&self, scale: f32, x: f32, y: f32) -> bool {
-        if scale <= 0.0 {
-            return false;
-        }
-        let ux = self.anchor[0] + (x - self.anchor[0]) / scale;
-        let uy = self.anchor[1] + (y - self.anchor[1]) / scale;
-        let dx = ux - self.cx;
-        let dy = uy - self.cy;
-        let (lx, ly) = if self.rotated {
-            // Inverse-rotate the point by 45° about the center.
-            let c = std::f32::consts::FRAC_1_SQRT_2;
-            (dx * c + dy * c, -dx * c + dy * c)
-        } else {
-            (dx, dy)
-        };
-        lx.abs() <= self.w / 2.0 && ly.abs() <= self.h / 2.0
     }
 }
 
@@ -200,7 +165,6 @@ pub fn build_buttons(has_card: [bool; 2]) -> Vec<Button> {
             out.push(Button {
                 player,
                 kind: ButtonKind::Menu(btn),
-                bit: BIT_MENU_BASE + btn as u32,
                 label: if btn == MenuButton::Start {
                     "START"
                 } else {
@@ -222,7 +186,6 @@ pub fn build_buttons(has_card: [bool; 2]) -> Vec<Button> {
                 out.push(Button {
                     player,
                     kind: ButtonKind::Pinpad(*key),
-                    bit: BIT_PINPAD_BASE + *key as u32,
                     label,
                     cx: first_cx + (PINPAD + PINPAD_SPACING) * col as f32,
                     cy: PINPAD_FIRST_CY + (PINPAD + PINPAD_SPACING) * row as f32,
@@ -238,7 +201,6 @@ pub fn build_buttons(has_card: [bool; 2]) -> Vec<Button> {
         out.push(Button {
             player,
             kind: ButtonKind::Visibility,
-            bit: BIT_VISIBILITY,
             label: "HIDE OVERLAY",
             cx: COLUMN_CX[player],
             cy: TOGGLE_CY,
@@ -255,7 +217,6 @@ pub fn build_buttons(has_card: [bool; 2]) -> Vec<Button> {
             out.push(Button {
                 player,
                 kind: ButtonKind::CardIn,
-                bit: BIT_CARD_IN,
                 label: "INSERT CARD",
                 cx: COLUMN_CX[player],
                 cy: CARD_CY,
@@ -267,22 +228,6 @@ pub fn build_buttons(has_card: [bool; 2]) -> Vec<Button> {
         }
     }
     out
-}
-
-/// Hit-test a point (1280×720 space) against the button set at overlay
-/// scale `scale`, respecting per-player visibility: while a player's
-/// overlay is hidden only their Visibility toggle responds (SpiceManiaX
-/// pressed invisible buttons). Returns the index of the first hit.
-pub fn hit_test(
-    buttons: &[Button],
-    visible: [bool; 2],
-    scale: f32,
-    x: f32,
-    y: f32,
-) -> Option<usize> {
-    buttons.iter().position(|b| {
-        (visible[b.player] || b.kind == ButtonKind::Visibility) && b.contains(scale, x, y)
-    })
 }
 
 /// Parse a configured card id (16 hex chars, e.g. "E004010012345678")

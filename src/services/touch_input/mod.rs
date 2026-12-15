@@ -8,8 +8,10 @@
 //! grace ([`contacts`]), recognizes gestures ([`gesture`]) and dispatches
 //! the resulting [`TouchEvent`]s to the registered consumers.
 //!
-//! **Consumers** are called in priority order (lowest first; the SMX overlay
-//! registers at 0, touch-controls at 100). A consumer answering
+//! **Consumers** are called in priority order (lowest first; touch-controls'
+//! router at 100; `smx_hardware` keeps a never-claiming consumer at
+//! `i32::MAX` so the subclass — and with it the close path — stays while it
+//! runs). A consumer answering
 //! [`Claim::Claimed`] to a Down owns that contact: its later events go only
 //! to it. Any other event goes down the list until a consumer claims it.
 //! Every contact that produced a Down is closed by a Tap, DragEnd (a Swipe
@@ -19,8 +21,8 @@
 //! The subclass installs (paced 2 s window search) while at least one
 //! consumer is registered and is removed with the last one. The close /
 //! force-exit path rides on the subclass (`capture`). Since the touch-controls
-//! work this service — not `smx_hardware` — owns the subclass; the SMX overlay
-//! (`smx_hardware::touch`) and touch-controls' router are consumers.
+//! work this service — not `smx_hardware` — owns the subclass (the SMX touch
+//! overlay that used to be a consumer is retired, R100).
 //!
 //! **Threads.** Capture runs on the game window's thread inside the WndProc
 //! and only classifies and queues; the drain, contact tracking, recognition
@@ -238,8 +240,7 @@ pub fn set_params(params: GestureParams) {
     }
 }
 
-/// The touch / pen lift grace (`lift_grace_ms`; the SMX overlay's "Touch
-/// Debounce" row drives it).
+/// The touch / pen lift grace (`lift_grace_ms`).
 pub fn set_lift_grace_ms(ms: u32) {
     let mut p = params();
     p.grace_touch_ms = ms;

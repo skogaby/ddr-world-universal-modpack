@@ -42,7 +42,7 @@
 //!   20250805 login prompt, the reader / 2D-code cancel; + pure
 //!   `entry_logic`, the step table in `core::entry_steps`).
 //! - `operator` — R68 / R84 the ark's operator (TEST) menu, in any scene:
-//!   the SMX overlay's menu-button clusters (both sides) → P1 UP / DOWN /
+//!   the SMX-style menu-button clusters (both sides) → P1 UP / DOWN /
 //!   START, P2 LEFT / RIGHT (the ark's value change)
 //!   (+ pure `operator_logic`). Not a [`Controller`]: the router runs it
 //!   behind its own gate (`Gate::Operator`) instead of the scene list.

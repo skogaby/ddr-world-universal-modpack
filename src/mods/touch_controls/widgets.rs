@@ -6,16 +6,17 @@
 //! of a contact that began on a widget calls `Controller::on_widget`.
 //! This file draws them: one `overlay_draw` topmost emitter at
 //! [`TOPMOST_ORDER`] (40 — above the game UI and the mod menu, below the
-//! touch feedback (50), the operator outlines (90) and the SMX overlay
-//! (100)). Each widget is a 9-sliced body cell plus its label cell from
+//! touch feedback (50) and the operator outlines (90)). Each widget is a 9-sliced body cell plus its label cell from
 //! `data_mods/touch_controls/touch_widget_atlas.png` (generated with
 //! [`super::widget_atlas`] by `scripts/gen_touch_widget_atlas.py`); a
 //! pressed widget flashes (a white cell, ≥ 150 ms) — a private one (the
 //! touch pad) lights its whole side's pad, never the key (E4). The atlas missing (a
 //! DLL-only deploy) → flat untextured bodies without labels (one WARN).
-//! `Body::Smx` widgets (the touch pad's keys, R80) draw whole cells of the
-//! SMX overlay's atlas (`data_mods/smx_hardware/smx_overlay_atlas.png`,
-//! loaded once the first one is published) at the SMX overlay opacity, its
+//! `Body::Smx` widgets (the touch pad's keys and the operator-menu clusters,
+//! R80 / R84) draw whole cells of the touch pad atlas — the retired SMX
+//! overlay's art (`data_mods/touch_controls/touch_pad_atlas.png`, generated
+//! with [`super::pad_atlas`] by `scripts/gen_touch_pad_atlas.py`; loaded
+//! once the first one is published) at the "Pad Opacity" setting, its
 //! pressed cell on top while flashed; that atlas missing → the touch-atlas
 //! body and label instead (one WARN).
 //!
@@ -42,7 +43,7 @@ use crate::services::overlay_draw::{
 use crate::services::touch_input;
 use crate::{log_info, log_warn};
 
-use crate::mods::smx_hardware::overlay_atlas as smx_atlas;
+use super::pad_atlas as smx_atlas;
 
 use super::widget_atlas as atlas;
 use super::widgets_logic::{self as logic, Body, Label, PressFlash, SmxCell, WidgetId, WidgetList};
@@ -184,20 +185,20 @@ static ATLAS: AtlasSlot = AtlasSlot::new(
     "widget atlas",
     "flat widgets without labels",
 );
-/// The SMX overlay's atlas (the touch pad's keys, R80); loaded once a pad
-/// key is first published.
+/// The touch pad atlas (the pad's keys, R80); loaded once a pad key is
+/// first published.
 static SMX_ATLAS: AtlasSlot = AtlasSlot::new(
     smx_atlas::ATLAS_PATH,
     smx_atlas::ATLAS_STEM,
-    "SMX overlay atlas",
+    "touch pad atlas",
     "touch pad keys drawn with the touch widget atlas",
 );
 static SMX_WANTED: AtomicBool = AtomicBool::new(false);
-/// The SMX overlay opacity as a 0..=255 alpha (the pad's keys draw at it).
+/// The pad opacity as a 0..=255 alpha (the pad's keys draw at it).
 static SMX_ALPHA: AtomicU32 = AtomicU32::new(153);
 
-/// The SMX overlay opacity the pad's SMX cells draw at (percent).
-pub fn set_smx_opacity_percent(pct: i32) {
+/// The opacity the pad atlas cells draw at (percent; "Pad Opacity").
+pub fn set_pad_opacity_percent(pct: i32) {
     let pct = pct.clamp(10, 100) as u32;
     SMX_ALPHA.store(pct * 255 / 100, Ordering::Relaxed);
 }

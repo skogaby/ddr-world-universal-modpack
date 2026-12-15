@@ -4,27 +4,27 @@
 //!
 //! Owned by the router (one per [`super::router`] state; game thread). Per
 //! frame: reads which side's e-amusement entry window is on a PIN step
-//! (`ui_tree::eam_windows`, scene 19 only, every [`PIN_READ_MS`]), whether
-//! the side's SMX overlay pinpad is shown (`smx_hardware::pinpad_visible`),
-//! applies the show / hide rule, appends the visible pads' widgets (all
+//! (`ui_tree::eam_windows`, scene 19 only, every [`PIN_READ_MS`]),
+//! applies the show / hide rule (a bot side never shows a pad), appends the visible pads' widgets (all
 //! `private`) to the frame's widget list and paces the queued key actions
 //! into the actuation queue. The lower hot corner calls [`Pad::toggle`];
 //! a tap on a pad widget calls [`Pad::on_widget`].
 //!
-//! **Look (R80 / R92).** The SMX overlay's button set — HIDE OVERLAY,
-//! INSERT CARD, the pinpad — and CLEAR / CANCEL on PIN steps: one column of
-//! SMX-style buttons (`pad_logic` over the shared SMX model, the SMX atlas
-//! cells via `Body::Smx`, CLEAR / CANCEL its utility cells), at the SMX
-//! overlay's scale and opacity — its live values while the overlay runs,
-//! else the `smx_hardware` config section's. No gaps: without a card the
-//! pinpad takes the card's slot; PIN steps never move anything.
+//! **Look (R80 / R92 / R100).** The retired SMX touch overlay's button set —
+//! HIDE OVERLAY, INSERT CARD, the pinpad — and CLEAR / CANCEL on PIN steps:
+//! one column of SMX-style buttons (`pad_logic` over [`super::pad_model`],
+//! the [`super::pad_atlas`] cells via `Body::Smx`, CLEAR / CANCEL its
+//! utility cells), at the "Pad Scale" / "Pad Opacity" settings
+//! ([`set_look`], live; migrated from the old SMX overlay's). No gaps:
+//! without a card the pinpad takes the card's slot; PIN steps never move
+//! anything.
 //!
 //! Keys: HIDE OVERLAY → hides this side's pad (as the lower hot corner);
 //! digits / 00 / the blank decimal key → `request_pinpad_pulse`; INSERT CARD →
 //! `request_card_scan` with the side's card id (`touch_controls.p1card` /
 //! `p2card`, else `smx_hardware.p1card` / `p2card`; no id → no key);
 //! CLEAR → LEFT, CANCEL → START + RIGHT on one poll (PIN steps only);
-//! U / D / L / R / START with the operator's `pad_arrows`.
+//! U / D / L / R / START with "Pad Arrows" (`pad_arrows`, live).
 //!
 //! **Privacy (R41, E4).** Never logs a key, a digit position or a
 //! coordinate; the pad flashes as a whole (`widgets`); while a pad is
@@ -33,11 +33,12 @@
 //! `pin_pad_shuffle` reshuffles the digits per PIN step.
 //!
 //! Degradation: entry derivations missing → no auto-show (the corner
-//! toggle still works); SMX atlas missing → touch-atlas keys (one WARN);
+//! toggle still works); pad atlas missing → touch-atlas keys (one WARN);
 //! widget atlas missing too → flat keys without labels.
 
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+
 use crate::log_info;
-use crate::mods::smx_hardware;
 use crate::services::touch_input;
 use crate::services::ui_tree;
 
@@ -54,29 +55,26 @@ pub const PIN_READ_MS: u64 = 100;
 /// `update_entryflow_*_inputpassword`; body layer = the window's kbLayer).
 pub const CARD_NUMBER_CLIP: &str = "cardnumber_info_usr/cardnumber_usr";
 
-/// What the pad needs from the config.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// What the pad needs from the config at enable (the look is live:
+/// [`set_look`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct PadConfig {
     pub shuffle: bool,
-    pub arrows: bool,
     /// Parsed card ids per side.
     pub cards: [Option<[u8; 8]>; 2],
-    /// The `smx_hardware` section's overlay scale / opacity percent (used
-    /// while the SMX overlay itself is not running).
-    pub smx_scale_pct: i32,
-    pub smx_opacity_pct: i32,
 }
 
-impl Default for PadConfig {
-    fn default() -> Self {
-        Self {
-            shuffle: false,
-            arrows: false,
-            cards: [None; 2],
-            smx_scale_pct: logic::DEFAULT_SCALE_PCT,
-            smx_opacity_pct: 60,
-        }
-    }
+/// "Pad Scale" / "Pad Opacity" (percent) and "Pad Arrows" — written by the
+/// mod's settings (enable and row edits), read every frame.
+static SCALE_PCT: AtomicI32 = AtomicI32::new(logic::DEFAULT_SCALE_PCT);
+static OPACITY_PCT: AtomicI32 = AtomicI32::new(60);
+static ARROWS: AtomicBool = AtomicBool::new(false);
+
+/// Set the pad's look (any thread): scale and opacity percent, arrows.
+pub fn set_look(scale_pct: i32, opacity_pct: i32, arrows: bool) {
+    SCALE_PCT.store(scale_pct, Ordering::Release);
+    OPACITY_PCT.store(opacity_pct, Ordering::Release);
+    ARROWS.store(arrows, Ordering::Release);
 }
 
 #[derive(Clone, Debug, Default)]
@@ -212,7 +210,7 @@ impl Pad {
         }
         let mut suppressed = [false; 2];
         for (side, s) in suppressed.iter_mut().enumerate() {
-            *s = bot.get(side).copied().unwrap_or(true) || smx_hardware::pinpad_visible(side);
+            *s = bot.get(side).copied().unwrap_or(true);
         }
         self.inputs = PadInputs {
             allowed: Self::allowed(scene),
@@ -237,8 +235,8 @@ impl Pad {
             }
         }
         self.visible = visible;
-        let (scale, opacity_pct) = self.smx_look();
-        widgets::set_smx_opacity_percent(opacity_pct);
+        let (scale, opacity_pct) = Self::look();
+        widgets::set_pad_opacity_percent(opacity_pct);
         for side in 0..2 {
             if self.visible.get(side).copied().unwrap_or(false) {
                 self.declare(side, scale, list);
@@ -269,7 +267,7 @@ impl Pad {
             side,
             pin,
             has_card: self.cfg.cards.get(side).is_some_and(Option::is_some),
-            arrows: self.cfg.arrows,
+            arrows: ARROWS.load(Ordering::Acquire),
             digits: self.digits_for(side, pin),
             scale,
         };
@@ -308,19 +306,13 @@ impl Pad {
         out.push(cmd);
     }
 
-    /// The SMX overlay's scale factor and opacity percent: its live values
-    /// while it runs, else its config section's (the operator-menu cluster
-    /// uses them too, R84).
-    pub fn smx_look(&self) -> (f32, i32) {
-        let (scale_pct, opacity_pct) = if smx_hardware::overlay::is_enabled() {
-            (
-                smx_hardware::overlay::scale_percent(),
-                smx_hardware::overlay::opacity_percent(),
-            )
-        } else {
-            (self.cfg.smx_scale_pct, self.cfg.smx_opacity_pct)
-        };
-        (logic::scale_of_pct(scale_pct), opacity_pct)
+    /// The pad's scale factor and opacity percent (the operator-menu
+    /// clusters use them too, R84).
+    pub fn look() -> (f32, i32) {
+        (
+            logic::scale_of_pct(SCALE_PCT.load(Ordering::Acquire)),
+            OPACITY_PCT.load(Ordering::Acquire),
+        )
     }
 
     /// Whether `id` is one of the pad's widgets.

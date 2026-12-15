@@ -18,19 +18,26 @@
 //!   Cabinet's marquee, vertical strips, and spotlights (the separate
 //!   "SMXArcade" HID controller, `L`/`Q` wire commands).
 //!
-//! - **Touch overlay** (Step 3): per-player menu-nav / pinpad /
-//!   insert-card / visibility buttons rendered natively (overlay-draw
-//!   quads + label TextWidgets, working in exclusive fullscreen), fed by
-//!   `services::touch_input` (the overlay is its priority-0 consumer).
-//!   Presses inject through the ark IO vtable seams: menu buttons +
-//!   card scans via the IO-dispatcher detour's object-byte writes,
-//!   pinpad via the 10-key impl detour (see `input_manager`).
+//! - **Gold-cabinet force** (`cabinet_force`): the game drives the per-LED
+//!   GOLD light path the SMX mapping expects.
+//!
+//! **Touch** is `touch-controls`' job: this mod forces it on
+//! (`mod_toggles::FORCED_DEPENDENCIES`, R101), and its touch pad — the
+//! lower hot corners, in the SMX overlay's art — replaces the SMX touch
+//! overlay this mod used to draw (retired, Amendment 7 / R100). While this
+//! mod is enabled `touch-controls` treats the mouse as a touchscreen by
+//! default (the SMX IR frame usually arrives as a mouse). The section's old
+//! overlay keys (`overlay_scale`, `overlay_opacity`, `touch_debounce_ms`)
+//! are read once by `touch-controls` as its starting pad scale / opacity /
+//! lift grace; this mod neither reads nor writes them, and ignores
+//! `overlay_enabled`. Card ids (`p1card` / `p2card`) stay here and remain
+//! the touch pad's INSERT CARD fallback ([`card_ids`]).
 //!
 //! ## Lifecycle
 //!
 //! Default **OFF** (hardware-specific — see `DEFAULT_OFF_MODS`). `enable()`
 //! installs the light-capture detours, starts the transport thread, and
-//! activates input injection; `disable()` deactivates injection, gates off
+//! activates panel injection; `disable()` deactivates injection, gates off
 //! capture, and stops the transport (detours stay installed per the repo's
 //! one-detour rule — their bodies become passthrough). `is_active()`
 //! reports false if the load-bearing pieces failed so the mod menu never
@@ -41,76 +48,45 @@ pub mod cabinet_force;
 pub mod config;
 pub mod input_inject;
 pub mod lights_read;
-pub mod overlay;
-pub mod overlay_atlas;
-pub mod overlay_model;
-pub mod touch;
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use crate::mods::mod_trait::{Mod, ModContext};
-use crate::services::input_manager;
 use crate::services::smx::transport;
+use crate::services::touch_input::{self, Claim, TouchEvent};
 use crate::{log_info, log_warn};
 
 static ACTIVE: AtomicBool = AtomicBool::new(false);
-/// The registered on_frame callback id (usize::MAX = none).
-static FRAME_CB_ID: AtomicUsize = AtomicUsize::new(usize::MAX);
+/// The passive `touch_input` consumer id (usize::MAX = none).
+static CLOSE_PATH_CONSUMER: AtomicUsize = AtomicUsize::new(usize::MAX);
+
+/// A consumer that never claims anything: it only keeps `touch_input`'s
+/// game-window subclass installed while this mod runs, because the
+/// subclass carries the close / force-exit path that stops the SMX
+/// transport (deploy #17: the X button never closed the game). The SMX
+/// overlay was that consumer until it was retired (R100); touch-controls'
+/// router usually is one too, but may be off or inactive.
+fn pass_through(_ev: &TouchEvent) -> Claim {
+    Claim::Pass
+}
 
 /// Row keys of the mod-menu SMX HARDWARE section (removed on disable).
-const MENU_ROW_KEYS: [&str; 6] = [
-    "smx_overlay_opacity",
-    "smx_overlay_scale",
-    "smx_pad_lights",
-    "smx_cabinet_lights",
-    "smx_pad_style",
-    "smx_touch_debounce",
-];
+const MENU_ROW_KEYS: [&str; 3] = ["smx_pad_lights", "smx_cabinet_lights", "smx_pad_style"];
 
 /// Register the SMX HARDWARE section rows on the mod menu's GLOBAL
-/// SETTINGS tab (grouped under this mod's header while it's enabled):
-/// overlay opacity + scale (live-applied to render AND hit-testing) and
-/// the two independent light-output toggles. Every change persists the
-/// whole `smx_hardware` config section (quick_restart pattern).
+/// SETTINGS tab (grouped under this mod's header while it's enabled): the
+/// two independent light-output toggles and the pad accent style. Every
+/// change persists the whole `smx_hardware` config section (quick_restart
+/// pattern). The touch pad's rows are `touch-controls`'.
 fn register_menu_rows(settings: &config::SmxSettings) {
     use crate::mods::mod_menu;
 
     let on_off = || (vec![0, 1], vec!["OFF".to_string(), "ON".to_string()]);
 
-    mod_menu::register_scalar_row(mod_menu::ScalarRowSpec {
-        key: MENU_ROW_KEYS[0].to_string(),
-        label: "Touch Overlay Opacity".to_string(),
-        hint: "How opaque the touchscreen buttons render.".to_string(),
-        parent_row_key: Some("smx-hardware".to_string()),
-        min: 10,
-        max: 100,
-        step_fine: 5,
-        step_coarse: 25,
-        initial: (settings.overlay_opacity * 100.0).round() as i32,
-        on_change: Arc::new(|v| {
-            overlay::set_opacity_percent(v);
-            config::persist();
-        }),
-    });
-    mod_menu::register_scalar_row(mod_menu::ScalarRowSpec {
-        key: MENU_ROW_KEYS[1].to_string(),
-        label: "Touch Overlay Scale".to_string(),
-        hint: "Button size; clusters grow from their screen corners toward center.".to_string(),
-        parent_row_key: Some("smx-hardware".to_string()),
-        min: 50,
-        max: 150,
-        step_fine: 5,
-        step_coarse: 25,
-        initial: settings.overlay_scale,
-        on_change: Arc::new(|v| {
-            overlay::set_scale_percent(v);
-            config::persist();
-        }),
-    });
     let (values, labels) = on_off();
     mod_menu::register_enum_row(mod_menu::EnumRowSpec {
-        key: MENU_ROW_KEYS[2].to_string(),
+        key: MENU_ROW_KEYS[0].to_string(),
         label: "Pad Lights".to_string(),
         hint: "Mirror DDR's stage lighting onto the SMX pads.".to_string(),
         parent_row_key: Some("smx-hardware".to_string()),
@@ -124,7 +100,7 @@ fn register_menu_rows(settings: &config::SmxSettings) {
         }),
     });
     mod_menu::register_enum_row(mod_menu::EnumRowSpec {
-        key: MENU_ROW_KEYS[3].to_string(),
+        key: MENU_ROW_KEYS[1].to_string(),
         label: "Cabinet Lights".to_string(),
         hint: "Mirror DDR's cabinet lighting onto the SMX marquee, strips, and spotlights."
             .to_string(),
@@ -139,7 +115,7 @@ fn register_menu_rows(settings: &config::SmxSettings) {
         }),
     });
     mod_menu::register_enum_row(mod_menu::EnumRowSpec {
-        key: MENU_ROW_KEYS[4].to_string(),
+        key: MENU_ROW_KEYS[2].to_string(),
         label: "Pad Style".to_string(),
         hint: "Static pad accent color: Gold or Platinum cabinet lighting.".to_string(),
         parent_row_key: Some("smx-hardware".to_string()),
@@ -152,29 +128,6 @@ fn register_menu_rows(settings: &config::SmxSettings) {
             config::persist();
         }),
     });
-    mod_menu::register_scalar_row(mod_menu::ScalarRowSpec {
-        key: MENU_ROW_KEYS[5].to_string(),
-        label: "Touch Debounce".to_string(),
-        hint: "IR-frame flutter absorber (ms): button releases wait this long and a re-press cancels them. 0 = off.".to_string(),
-        parent_row_key: Some("smx-hardware".to_string()),
-        min: 0,
-        max: 1000,
-        step_fine: 25,
-        step_coarse: 100,
-        initial: settings.touch_debounce_ms as i32,
-        on_change: Arc::new(|v| {
-            let ms = v.clamp(0, 1000) as u32;
-            touch::set_debounce_ms(ms);
-            config::set_touch_debounce(ms);
-            config::persist();
-        }),
-    });
-}
-
-/// Whether the SMX overlay's pinpad for `side` is on screen (see
-/// [`overlay::pinpad_visible`]).
-pub fn pinpad_visible(side: usize) -> bool {
-    overlay::pinpad_visible(side)
 }
 
 /// The operator's `smx_hardware.p1card` / `p2card` strings (unparsed;
@@ -202,7 +155,7 @@ impl Mod for SmxHardwareMod {
     }
 
     fn description(&self) -> &str {
-        "Native StepManiaX cabinet support: pads as stage input, DDR lights on the pads"
+        "Native StepManiaX cabinet support: pads as stage input, DDR lights on the pads (turns Touch Controls on)"
     }
 
     fn required_signatures(&self) -> &[&str] {
@@ -258,65 +211,35 @@ impl Mod for SmxHardwareMod {
 
         // 3. Stage input injection (SMX panels → the ark vtable panel
         //    getters; the detours install lazily at the first poll after
-        //    the game's IO singleton goes live) + the touch overlay's
-        //    menu/pinpad/card slots.
-        let cards = [
-            settings
-                .p1card
-                .as_deref()
-                .and_then(overlay_model::parse_card_id),
-            settings
-                .p2card
-                .as_deref()
-                .and_then(overlay_model::parse_card_id),
-        ];
-        if settings.p1card.is_some() && cards[0].is_none() {
-            log_warn!("SmxHardware: p1card is not 16 hex chars -- P1 Insert-Card disabled");
-        }
-        if settings.p2card.is_some() && cards[1].is_none() {
-            log_warn!("SmxHardware: p2card is not 16 hex chars -- P2 Insert-Card disabled");
-        }
-        input_inject::activate(cards);
-
-        // 4. Touchscreen overlay (Step 3): native-rendered buttons whose
-        //    presses drive menu/pinpad/card injection. Widget allocation
-        //    happens lazily from a per-frame callback once the widget
-        //    renderer exists; touch_input subclasses the game window once
-        //    it exists.
-        if settings.overlay_enabled {
-            overlay::activate(
-                [cards[0].is_some(), cards[1].is_some()],
-                settings.overlay_opacity,
-                settings.overlay_scale,
-            );
-            touch::activate(settings.touch_debounce_ms);
-            if FRAME_CB_ID.load(Ordering::Acquire) == usize::MAX {
-                let id = input_manager::on_frame(Arc::new(overlay::tick));
-                FRAME_CB_ID.store(id, Ordering::Release);
-            }
+        //    the game's IO singleton goes live).
+        input_inject::activate();
+        if CLOSE_PATH_CONSUMER.load(Ordering::Acquire) == usize::MAX {
+            let id = touch_input::register_consumer(i32::MAX, pass_through);
+            CLOSE_PATH_CONSUMER.store(id, Ordering::Release);
         }
 
-        // 5. Mod-menu SMX HARDWARE section (GLOBAL SETTINGS): overlay
-        //    opacity/scale + the two light toggles, all live-applied and
-        //    persisted back to the `smx_hardware` config section.
+        // 4. Mod-menu SMX HARDWARE section (GLOBAL SETTINGS): the two
+        //    light toggles + pad style, live-applied and persisted back to
+        //    the `smx_hardware` config section.
         config::latch(&settings);
         register_menu_rows(&settings);
 
         ACTIVE.store(true, Ordering::Release);
         log_info!(
-            "SmxHardware: enabled (output_lights={}, cabinet_lights={}, force_gold={}, overlay={}; cabinet hot-plugs at runtime)",
+            "SmxHardware: enabled (output_lights={}, cabinet_lights={}, force_gold={}; touch via touch-controls; cabinet hot-plugs at runtime)",
             settings.output_lights,
             settings.output_cabinet_lights,
-            settings.force_gold_cabinet,
-            settings.overlay_enabled
+            settings.force_gold_cabinet
         );
     }
 
     fn disable(&mut self) {
         crate::mods::mod_menu::remove_rows_for(&MENU_ROW_KEYS);
-        touch::deactivate();
-        overlay::deactivate();
         input_inject::deactivate();
+        let id = CLOSE_PATH_CONSUMER.swap(usize::MAX, Ordering::AcqRel);
+        if id != usize::MAX {
+            touch_input::remove_consumer(id);
+        }
         lights_read::set_capture_enabled(false);
         cabinet_force::set_force_enabled(false);
         transport::set_poll_ark(false);

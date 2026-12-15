@@ -3,8 +3,7 @@
 //!
 //! One `overlay_draw` topmost emitter at [`TOPMOST_ORDER`] (50): after the
 //! layer dispatcher drew every layer — game UI and the mod menu included —
-//! and below the operator outlines (90) and the SMX overlay (100), which
-//! stands in for cabinet hardware and always wins. Per frame it draws, from
+//! and below the operator outlines (90). Per frame it draws, from
 //! the state the frame pump writes ([`feedback_logic`]):
 //!
 //! - the **press highlight** — a translucent tint and a 2-px outline over the
@@ -19,7 +18,7 @@
 //!
 //! Ripples and the highlight follow the "Touch Feedback" row, the cursor the
 //! "Mouse Cursor" row (both live). Nothing is drawn in gameplay or in
-//! e-amusement entry (R41), and nothing for contacts the SMX overlay owns.
+//! e-amusement entry (R41).
 //!
 //! Art: `data_mods/touch_controls/touch_feedback_atlas.png` (ring + arrow),
 //! generated with its UV module [`super::feedback_atlas`] by

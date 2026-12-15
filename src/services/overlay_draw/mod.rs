@@ -21,8 +21,8 @@
 //! signature; called once per frame unconditionally from the render
 //! orchestrator in EVERY scene). PRE-original, dispatch one batch of mod
 //! frame work. The original walks the layers, including wrapper-local menu
-//! anchor emission at its native z-position. POST-original, the SMX emitter
-//! appends its topmost records before the consumer kick. Never move the
+//! anchor emission at its native z-position. POST-original, the topmost emitters
+//! append its topmost records before the consumer kick. Never move the
 //! menu background to segment start: loading art would cover it. See
 //! docs/overlay_draw_research.md for the full trail.
 //!
@@ -232,10 +232,12 @@ pub fn clear_emit_anchor() {
     ANCHOR_DIRTY.store(0, Ordering::Relaxed);
 }
 
-// ── Auxiliary quad anchor (SMX touch overlay) ────────────────────────
+// ── Auxiliary quad anchor ────────────────────────────────────────────
 //
 // A second, independent emission anchor for DLL features that draw plain
-// untextured quads every frame (the SMX touchscreen overlay's buttons).
+// untextured quads every frame (built for the SMX touchscreen overlay's
+// buttons, which moved to the topmost list and are now retired; no current
+// user).
 // Same mechanism as the menu background anchor: the owner creates a
 // hidden text widget FIRST among its widgets, registers its wrapper +
 // dirty byte here with an emitter fn, and the emitter appends records
@@ -273,9 +275,9 @@ pub fn clear_aux_anchor() {
 
 // ── Topmost emission (post-dispatcher append) ────────────────────────
 //
-// The SMX touch overlay must draw ABOVE everything — the mod menu, the
-// game's own widget-layer content (loading art), all of it (it stands in
-// for physical cabinet hardware that sits "in front of" the screen).
+// Touch UI (touch-controls' pad, feedback, diagnostics — and the retired
+// SMX touch overlay before them) must draw ABOVE everything — the mod
+// menu, the game's own widget-layer content (loading art), all of it.
 // Widget z = registration order, so no widget-based approach can
 // guarantee that. Instead: POST-original in the layer-dispatcher detour
 // — after the dispatcher recorded every layer's content — append records
@@ -293,7 +295,7 @@ pub fn clear_aux_anchor() {
 /// private list; a later emitter's records draw above an earlier one's.
 static TOPMOST_EMITTERS: Mutex<Vec<TopmostEmitter>> = Mutex::new(Vec::new());
 static TOPMOST_NEXT_ID: AtomicU32 = AtomicU32::new(1);
-/// Emitters at once (SMX overlay, touch feedback, touch diagnostics, …).
+/// Emitters at once (touch widgets, touch feedback, touch diagnostics, …).
 const MAX_TOPMOST_EMITTERS: usize = 8;
 
 #[derive(Clone, Copy)]
@@ -307,8 +309,8 @@ struct TopmostEmitter {
 static TOPMOST_LIST: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 static WARNED_NO_WIDGET_LAYER: AtomicBool = AtomicBool::new(false);
 
-/// Register a per-frame topmost emitter drawn in ascending `order` (the
-/// SMX overlay is 100 — drawn last, above everything; touch feedback 50).
+/// Register a per-frame topmost emitter drawn in ascending `order` (touch
+/// widgets 40, touch feedback 50, touch diagnostics 90 — later on top).
 /// Returns its id for [`remove_topmost_emitter`], or `None` when the list
 /// is full (one WARN). Any thread.
 pub fn add_topmost_emitter(order: i32, emit: fn()) -> Option<u32> {
@@ -568,7 +570,7 @@ pub fn init(signatures: &SignatureStore) {
 }
 
 /// The layer-dispatcher detour: run one mod-work batch, forward, then run the
-/// topmost emitter (SMX overlay) against the widget layer's private
+/// topmost emitters against the widget layer's private
 /// list — records appended after the dispatcher's own recording draw
 /// LAST (topmost), and the orchestrator's consumer kick hasn't run yet
 /// (we're inside its dispatcher call), so the append is same-frame-safe.
@@ -711,7 +713,7 @@ unsafe fn read_default_shader() -> (*const u8, u32) {
 /// compare for every non-anchor wrapper. Panic-contained here (the caller
 /// is an extern "C" frame).
 pub fn on_anchor_render(wrapper: *mut u8) {
-    // Aux anchor (SMX touch overlay quads).
+    // Aux anchor.
     if wrapper as usize == AUX_ANCHOR.load(Ordering::Acquire) {
         let emitter = AUX_EMITTER.load(Ordering::Relaxed);
         if emitter != 0 {

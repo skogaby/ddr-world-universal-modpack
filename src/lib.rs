@@ -231,8 +231,8 @@ fn init() {
         Box::new(mods::background_dancers::BackgroundDancersMod::new()),
         Box::new(mods::ddr_selection::DdrSelectionMod::new()),
         Box::new(mods::smx_hardware::SmxHardwareMod::new()),
-        // After smx_hardware: owns touch_input's recognizer parameters
-        // while enabled (the SMX overlay stays the priority-0 consumer).
+        // After smx_hardware (its enable order only matters for the log):
+        // forced on while smx-hardware is enabled (mod_toggles).
         Box::new(mods::touch_controls::TouchControlsMod::new()),
         // After assist_tick: its enable registers the tick-alignment
         // listener on the assist-tick mod (order matters only for the log).

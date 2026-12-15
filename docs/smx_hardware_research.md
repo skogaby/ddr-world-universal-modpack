@@ -178,13 +178,24 @@ never lit slot 0).
 - Touchscreen input arrives as MOUSE events under CrossOver (WM_TOUCH /
   WM_POINTER never fire); the WndProc handles all three paths.
   (The subclass and its close path now live in `services::touch_input`,
-  shared with Touch Controls; the SMX overlay is its priority-0 consumer.)
+  shared with Touch Controls; `smx_hardware` keeps a never-claiming
+  consumer registered so the close path stays while it runs.)
 - Clicking the window's close button can produce NO window message at all;
   the subclass owns the close (SC_CLOSE/WM_CLOSE → transport shutdown →
   1.5 s grace → `TerminateProcess`, spice2x's own force-shutdown endgame —
   a graceful CRT exit is exactly what wedges).
 
 ## 5. Touch overlay architecture
+
+> **Retired (2026-12-15, touch-controls Amendment 7 / R100).** The overlay
+> below no longer exists: `smx-hardware` forces `touch-controls` on
+> (`mod_toggles::FORCED_DEPENDENCIES`), whose per-side touch pad (lower hot
+> corners) reuses the model and art unchanged —
+> `src/mods/touch_controls/pad_model.rs`, `scripts/gen_touch_pad_atlas.py` →
+> `data_mods/touch_controls/touch_pad_atlas.png` (byte-identical) — and
+> injects through `input_manager`'s producer APIs. The SMX provider now feeds
+> only the four panel slots (`inject_slot` 0..3). The section is kept as the
+> record of the design.
 
 - Geometry model space is 1280×720 (`overlay_model.rs`, pure): SpiceManiaX
   button layout (menu diamonds = squares rotated 45°), per-cluster

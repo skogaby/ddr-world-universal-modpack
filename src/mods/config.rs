@@ -704,33 +704,34 @@ pub struct PowerUserStatisticsConfig {
 }
 
 /// Config for the `smx-hardware` mod (`smx_hardware` section). Operator-
-/// edited for the card/gold fields; the overlay opacity/scale and light
-/// toggles are ALSO live-editable from the mod menu's SMX HARDWARE
-/// section, which persists the whole section back (`save_json_key`).
-/// Read once at mod enable (next-launch semantics for the fixed fields).
+/// edited for the card/gold fields; the light toggles and pad style are
+/// ALSO live-editable from the mod menu's SMX HARDWARE section, which
+/// persists the whole section back (`save_json_key`). Read once at mod
+/// enable (next-launch semantics for the fixed fields). The retired touch
+/// overlay's keys (R100) are read only by `touch-controls`, as the starting
+/// values of its own pad / grace keys; the DLL never writes them, and
+/// `overlay_enabled` is ignored.
 #[derive(Deserialize, Clone, Debug, Default)]
 pub struct SmxHardwareConfig {
-    /// P1's e-Amusement card id (hex string). Enables the P1 Insert-Card
-    /// overlay button (Step 3).
+    /// P1's e-Amusement card id (hex string): the touch pad's P1 INSERT
+    /// CARD when `touch_controls.p1card` is unset.
     #[serde(default)]
     pub p1card: Option<String>,
     /// P2's e-Amusement card id (hex string).
     #[serde(default)]
     pub p2card: Option<String>,
-    /// Touchscreen overlay opacity 0.0..=1.0 (Step 3; default 0.6).
+    /// Retired touch overlay's opacity 0.0..=1.0: `touch_controls.pad_opacity`
+    /// starts from it.
     #[serde(default)]
     pub overlay_opacity: Option<f32>,
-    /// Touchscreen overlay scale percent, 50..=150 (default 100). Each
-    /// button cluster scales about its screen-corner anchor.
+    /// Retired touch overlay's scale percent: `touch_controls.pad_scale`
+    /// starts from it.
     #[serde(default)]
     pub overlay_scale: Option<i32>,
     /// Static pad accent: "gold" (default) or "platinum" (the Platinum
     /// cabinets' silver/chrome). Colors the un-driven pad regions.
     #[serde(default)]
     pub pad_style: Option<String>,
-    /// Master touchscreen-overlay toggle (Step 3; default true).
-    #[serde(default)]
-    pub overlay_enabled: Option<bool>,
     /// Drive the SMX stage pads' lights from DDR's light output
     /// (default true). Input injection stays active when false.
     #[serde(default)]
@@ -749,12 +750,8 @@ pub struct SmxHardwareConfig {
     /// Operator off-switch for genuine SD/HD cabinets; never written by the DLL.
     #[serde(default)]
     pub force_gold_cabinet: Option<bool>,
-    /// Touch-overlay release debounce in ms (default 150, clamped
-    /// 0..=1000; 0 = off). The SMX cabinet touchscreen is an IR frame —
-    /// the beam plane triggers above the glass, so one physical press
-    /// flutters down/up/down. Button releases are deferred by this
-    /// window and cancelled by a re-press, collapsing the flutter into
-    /// one logical press.
+    /// Retired touch overlay's release debounce (ms; the IR-frame flutter
+    /// absorber): `touch_controls.lift_grace_ms` starts from it.
     #[serde(default)]
     pub touch_debounce_ms: Option<u32>,
 }
