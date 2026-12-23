@@ -9,8 +9,9 @@ the stock mode requires.
 All addresses are file-relative to `gamemdx.dll`'s `0x180000000` base. Primary
 build: **20260825**; the class layout and constructor were cross-checked
 byte-for-byte on **20250805** (the oldest supported build). Research only — no code
-this session. Companion doc: `docs/bpl_battle_mode_research.md` (the matching
-NETWORK stack: hardware gate, LibComm, ESS broker protocol). This document covers
+this session. Companion doc: `docs/in_shop_battle_system.md` (the whole battle
+system: gates, find-circle discovery, LibComm protocol, server needs, saves, and the
+internet-matchmaking design). This document covers
 the DISPLAY side and the local re-hosting plan. **Implemented 2026-09-09 as
 `src/mods/two_player_bpl_mode/` (Approach A) — see the addendum at the end for what
 the implementation pinned down and the one correction to §3.**
@@ -51,7 +52,7 @@ the implementation pinned down and the one correction to §3.**
 
 | Step | Where (20260825) | Gate |
 |---|---|---|
-| Hardware gate → `CNetworkManager` init | `FUN_180001420` → `FUN_1801a4b00(1)` | `arkMDXGetMachineType()==4 && PCType ∈ {2,3,4}` (gold cab) — see companion doc |
+| Hardware gate → `CNetworkManager` init | `FUN_180001420` → `FUN_1801a4b00(1)` | `arkMDXGetMachineType()==4 && PCType ∈ {2,3,4}` (gold cab) — see `in_shop_battle_system.md` §3.1 (two more checks of the same value) |
 | Mode-select "In-shop battle" button | `SelectStyleSequence::onUpdate` = `FUN_1800b0bc0` | `matching_group != 0 && matching_ready && FUN_1801bb350()` (partner found) → `change_battle_usr` text `scmo_change_battle_on` |
 | BPL flag | `SelectStyleSequence+0x288` (byte; `param_1[0x51]`) | set when the player toggles into battle |
 | **Mode commit** | `FUN_1800b0bc0` case 1 | `*(GameWork+0xD0) = bpl_flag ? 1 : 0` — **this is the event-mode selector the rest of the repo already knows (`stage_records::event_mode()`; 1 = BPL battle, 2 = the other event chain)**; also `GameWork+0x0 = (2 players) ? 1 : 0`, `GameWork+0x4 = style`, `GameWork+0x8 = primary side` |
@@ -330,13 +331,15 @@ session through the matching scene chain, which:
 
 - blocks in `MatchingDancePlaySequence` state 2 until `DAT_1806f2d48` (the matching
   session actor) reports state 4 (connected) — requires a live `CNetworkManager`
-  session (LibComm TCP/UDP on 6198, host/guest handshake, `DAT_1806f3918` role);
+  session (LibComm TCP 5700, UDP 6198 then 5700; host/guest handshake, `DAT_1806f3918` role —
+  see `in_shop_battle_system.md` §5.5);
 - runs the music-start sync handshake (`FUN_1801bc890`, 3 s timeout, then "FAILED
   TO MUSIC START SYNC" degraded start);
 - forces EX-score rules (`FUN_1801ea320` → 1) and the `+0xD0`-keyed result /
   total-result / logout chain (`quick_logout_research.md` §3), plus BPL headers,
   `bgm_bpl`, `in_battle` result badges;
-- fires `/coin/match` billing client-side once a match is confirmed.
+- (the earlier claim that it fires `/coin/match` billing does not hold for 20261124: no
+  module of that build contains `/coin/match` — `in_shop_battle_system.md` §10).
 
 A loopback second "cabinet" (running the LibComm protocol against ourselves) would
 make all of that work but is a network-emulator project, not a HUD mod, and it

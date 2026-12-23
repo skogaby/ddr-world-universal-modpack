@@ -24,7 +24,7 @@ Relevant DLLs loaded into the DDR World process. The Ghidra MCP can only inspect
 Existing research lives under `docs/`. When producing new research, match the tone and structure of:
 
 - `afp_system.md` — system-level overview + key addresses + call sites
-- `bpl_battle_mode_research.md` — feature-deep-dive with struct layouts
+- `in_shop_battle_system.md` — feature-deep-dive with struct layouts and wire protocol
 - `event_flag_system_research.md` — subsystem reverse-engineering with cross-version notes
 - `widget_registration_system.md` — hook-point research with calling-convention detail
 

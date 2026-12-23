@@ -141,7 +141,7 @@ Art, compared on contact sheets built from the extracted PNGs (not committed):
 
 - `FUN_180011b40` combines two ark calls. It returns **6 or 7 only when the first is 4**, with
   the second 2 → 6 or 3 → 7 [dis].
-- Machine type 4 is the gold cabinet (`docs/bpl_battle_mode_research.md`,
+- Machine type 4 is the gold cabinet (`docs/in_shop_battle_system.md` §3.1,
   `docs/3d_model_format_research.md`) [notes].
 - Independent confirmation: A3's `sequence::common::BgMovieActor` init (vtable `0x180266d98`,
   slot 4 `FUN_1800294d0`) runs **the same class-6/7 test** to choose `ddra3_bg_gold` over
