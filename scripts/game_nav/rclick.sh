@@ -3,7 +3,7 @@
 # synthetic contact source (no real mouse event, no window focus change).
 # Precondition:  game running with `touch_controls.debug_input_file: true`.
 # Postcondition: one secondary click at canvas (X, Y) queued.
-# Usage: rclick.sh [--host HOST] [--port PORT] [--password PASS] X Y
+# Usage: rclick.sh [common flags] X Y
 set -e
 source "$(dirname "$0")/lib.sh"
 parse_common_flags "$@"

@@ -3,7 +3,7 @@
 # contact source (no real mouse event, no window focus change).
 # Precondition:  game running with `touch_controls.debug_input_file: true`.
 # Postcondition: a Down at canvas (X, Y), released after MS (default 700) queued.
-# Usage: hold.sh [--host HOST] [--port PORT] [--password PASS] X Y [MS] [--touch]
+# Usage: hold.sh [common flags] X Y [MS] [--touch]
 set -e
 source "$(dirname "$0")/lib.sh"
 parse_common_flags "$@"

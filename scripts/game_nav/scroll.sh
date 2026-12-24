@@ -8,7 +8,7 @@
 #                sub-notch scroll: 120 / D events make one notch). With
 #                `--horizontal`, the horizontal wheel (WM_MOUSEHWHEEL;
 #                positive = right).
-# Usage: scroll.sh [--host HOST] [--port PORT] [--password PASS] X Y NOTCHES [--delta D] [--horizontal]
+# Usage: scroll.sh [common flags] X Y NOTCHES [--delta D] [--horizontal]
 set -e
 source "$(dirname "$0")/lib.sh"
 parse_common_flags "$@"

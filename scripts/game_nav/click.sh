@@ -5,7 +5,7 @@
 #                (`touch_controls.debug_input_file: true` in mod-config.json).
 # Postcondition: one Down/Up at canvas (X, Y) on the 1280x720 logical canvas
 #                queued (the hook reads it within ~100 ms; consumers see a tap).
-# Usage: click.sh [--host HOST] [--port PORT] [--password PASS] X Y [--hold MS] [--touch]
+# Usage: click.sh [common flags] X Y [--hold MS] [--touch]
 #   --hold MS  keep it down MS milliseconds (a long press from ~500)
 #   --touch    source Touch (touch lift grace / slop) instead of Mouse
 set -e

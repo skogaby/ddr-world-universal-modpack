@@ -7,7 +7,7 @@
 # Postcondition: one `touch2` command queued: finger A down at canvas
 #                (X1, Y1), finger B down STAGGER ms later at (X2, Y2), each
 #                lifting HOLD ms after its own Down.
-# Usage: tap2.sh [--host HOST] [--port PORT] [--password PASS] X1 Y1 X2 Y2 [--hold MS] [--stagger MS]
+# Usage: tap2.sh [common flags] X1 Y1 X2 Y2 [--hold MS] [--stagger MS]
 #   --hold MS     each finger's Down -> Up (default 100; a two-finger tap
 #                 needs both lifted within 500 ms of the first Down)
 #   --stagger MS  first Down -> second Down (default 30; pairs within 150)

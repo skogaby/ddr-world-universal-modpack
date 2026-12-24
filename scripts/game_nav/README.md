@@ -1,148 +1,86 @@
 # game_nav — scripted navigation for DDR World under CrossOver/Wine
 
-Shell scripts that drive a locally running DanceDanceRevolution World cabinet
-(spice2x under CrossOver/Wine) via the SpiceAPI, for automated testing of the
-hook DLL. They launch the game, log a player in, pay a session with GALAXY
-PLAY (PASELI), reach song select / options / gameplay, and soft-restart or
-shut the game down — screenshotting along the way for verification.
-`click.sh` / `drag.sh` / `scroll.sh` / `hold.sh` / `rclick.sh` / `tap2.sh` feed synthetic
-touch and mouse input to the hook through a command file (no real mouse
-events, no focus change).
+Scripts that drive locally running DanceDanceRevolution World cabinets
+(spice2x under CrossOver/Wine) for unattended testing of the hook DLL: launch,
+card in, pay, reach MODE SELECT / song select / gameplay, soft-restart, stop.
+Several instances can run at once.
 
-All scripts: bash, `set -e`, source `lib.sh`, accept
-`[--host HOST] [--port PORT] [--password PASS]` before positional args, and
-carry a comment header documenting precondition → postcondition. Defaults:
-`localhost`, port `1337`, no password.
-
-The SpiceAPI password is whatever the running game was started with.
-`launch.sh` passes `-apipass` only when given `--password`, so a game it
-started without one needs no flag on any script (a wrong `--password` then
-fails with "connection closed"). A game started some other way with
-`-apipass PASS` (e.g. your own `gamestart.bat`) needs `--password PASS` on
-every script.
+Each script is a thin wrapper around `nav.py` (python3, standard library only),
+which keeps one SpiceAPI connection open and follows the game's `log.txt`: the
+hook's scene-change lines, and the game's own `ENTRYFLOW` lines for the card-in.
+It waits for states, not for fixed times. Nothing needs window focus or the
+display. A state that isn't reached ends the script with `ERROR: …` on stderr
+and exit code 1. `click.sh` and the other touch scripts use `lib.sh`.
 
 ```bash
-# Typical session (game launched by launch.sh, no API password)
-./scripts/game_nav/launch.sh
-./scripts/game_nav/to_song_select.sh  E0040159F4D19F72 1337
-./scripts/game_nav/open_options.sh
-./scripts/game_nav/open_options.sh                     # toggle closed
-./scripts/game_nav/start_song.sh
-./scripts/game_nav/restart_inplace.sh                  # fast reset to title
-./scripts/game_nav/click.sh           640 360          # synthetic tap at canvas (640,360)
-./scripts/game_nav/shutdown.sh
-
-# With an API password (also passed to the game by launch.sh)
-./scripts/game_nav/launch.sh          --host 127.0.0.1 --port 1337 --password lolhax
-./scripts/game_nav/screenshot.sh      --password lolhax
+export GAME_NAV_INSTANCE=a            # or --instance a on every command
+cd scripts/game_nav
+./deploy_dll.sh                       # release-built DLL -> the (stopped) instance
+./set_config.sh mods.autoplay=true
+./launch.sh                           # -> title
+./to_mode_select.sh                   # -> MODE SELECT, card in
+./press.sh "P1 Menu Right"
+./to_song_select.sh                   # from the title or from MODE SELECT
+./start_song.sh --playing
+./wait_scene.sh RESULTS_DETAIL 180
+./screenshot.sh /tmp/result.jpg
+./restart_inplace.sh                  # -> title, same DLL
+./shutdown.sh
 ```
 
-## Standard test credentials
+## Instances
 
-| | |
-|---|---|
-| Card ID | `E0040159F4D19F72` |
-| PIN | `1337` |
+| | `main` (default) | `a` | `b` | `c` |
+|---|---|---|---|---|
+| Folder | `$DDR_WORLD_INSTALL` | `C:\ddr_battle_a\contents` | `C:\ddr_battle_b\contents` | `C:\ddr_battle_c\contents` |
+| SpiceAPI port | 1337 | 1341 | 1343 | 1345 |
+| PCBID | …AB849 | …AB84A | …AB84B | …AB84C |
+| Server | 127.0.0.1:5720 | 127.0.0.1:5721 | 127.0.0.1:5721 | 127.0.0.1:5721 |
+| Card (P1 / P2) | …9F72 / …9F73 | …9F72 / …9F74 | …9F73 / …9F75 | …9F74 / …9F75 |
+| Wine output | `/tmp/ddr_run.log` | `/tmp/ddr_run_a.log` | `/tmp/ddr_run_b.log` | `/tmp/ddr_run_c.log` |
 
-This card has an EXISTING profile (dancer `AAAAAAAA`) with a PASELI balance.
-**Always use this card.** A different/new card diverts into the first-time
-registration flow (name entry, etc.), which desyncs every scripted sequence
-and has no PASELI to pay with.
+- **Ports must be at least two apart**: spice2x also listens on port + 1 (WebSocket).
+- Full card ids are `E0040159F4D1` + the four digits, PIN `1337`; all have a profile
+  and PASELI. A card without a profile would divert into registration; the scripts
+  stop with an error there.
+- The clones live in the same bottle as the main install. Their server is the test
+  rig's: `~/.cache/ddr-battle-rig/server.sh start|stop|restart`.
 
-## State map
+**Common flags**, accepted anywhere on the command line of every script; each has an
+environment variable: `--instance` (`GAME_NAV_INSTANCE`), `--port`, `--dir`, `--pcbid`,
+`--url`, `--card`, `--card2`, `--pin`, `--password` (`GAME_NAV_PORT`, …), and `--host`.
+`--password` is the SpiceAPI password: `launch.sh` passes it to the game (`-apipass`),
+and the other scripts then need it too.
 
-```
-boot (black) ──~2-4 min──> title/attract loop
-                             │  (title screen <-> DEMONSTRATION songs, ~60-70s cycle;
-                             │   card reader live throughout)
-                             │ card insert
-                             ▼
-                    SELECT LANGUAGE (ENGLISH pre-highlighted; brief)
-                             │ P1 Start
-                             ▼
-                    Confirm e-amusement pass — PIN entry
-                             │ keypad PIN (auto-submits at 4 digits)
-                             ▼
-                    PLAYER1 PROFILE splash (name/stars/rank/league)
-                             │ P1 Start x4 (profile -> SELECT MODE, solo)
-                             ▼
-                    PLAYER1 Payment  ── cursor starts on [Back]
-                             │ Menu Down x3:
-                             │   Back -> PREMIUM PLAY with PASELI (130)
-                             │        -> NORMAL PLAY with PASELI (100)
-                             │        -> GALAXY PLAY with PASELI (360)   <- select this
-                             │ (4th row: NORMAL PLAY with CREDITS — coin path, OBSOLETE)
-                             │ P1 Start (confirm) + P1 Start (skip CAUTION splash)
-                             ▼
-                    SELECT MUSIC (song select; bottom bar shows PASELI: ******)
-                       │ keypad 9              │ P1 Start x2
-                       ▼                       ▼
-                 P1 Option overlay      difficulty confirm -> GAME PLAY
-```
-
-Payment is **GALAXY PLAY with PASELI**. The coin/credits flow that earlier
-revisions of `to_song_select.sh` used (coin insert + "NORMAL PLAY with
-CREDITS") is obsolete and has been removed.
+Scripts only ever signal processes whose command line is the full path of their own
+instance's `spice64.exe`. Never use `pkill -f spice64` or `wineserver -k`: they take
+every instance down.
 
 ## Scripts
 
-### `lib.sh`
-Shared helpers — source it, don't run it. `parse_common_flags`, `cli`,
-`press <button> [hold]`, `screenshot <path>`, `avg_color`, `strip_color`,
-`is_title_screen`, `game_running`, `wait_for_api`, `wait_for_title`,
-`touch_cmd`, `canvas_args` (see `click.sh`). Also
-holds `DDR_DIR` (game install) and `WINE_BIN` (CrossOver wine).
+| Script | From → to |
+|---|---|
+| `setup_instance.sh NAME [--port P --pcbid ID --card C --card2 C]` | Clones `$DDR_WORLD_INSTALL` copy-on-write (~20 s, no extra space); prints the settings. An existing clone is left alone. A name outside a/b/c needs the flags, once. |
+| `deploy_dll.sh --instance X [--data-mods] [DLL]` | Copies the release DLL (`--data-mods`: also repo `data_mods` files that differ). Refuses while X runs. |
+| `set_config.sh --instance X key.path=value …` | Edits `mod-config.json`; values are JSON, else text. `key.path` alone prints it. Refuses while X runs, unless `--force`. |
+| `launch.sh [--timeout S] [--no-wait] [spice flags…]` | Nothing → title. Already running: says where it is. Extra flags go to spice64 (e.g. `-autofps`). |
+| `to_mode_select.sh [--two] [CARD PIN]` | Title/attract → MODE SELECT, before choosing a mode or paying. `--two`: second card on reader 1; DUO MODE is then preselected. |
+| `to_song_select.sh [--two] [--plan galaxy\|premium\|normal] [CARD PIN]` | Title, or MODE SELECT, → paid → SELECT MUSIC. `login.sh` is the older name. |
+| `open_options.sh [0\|1]` | Toggles the options overlay at song select (keypad 9). One shared overlay with two players. |
+| `start_song.sh [--two] [--playing]` | Song select → GAMEPLAY scene (intro splash still up), or with `--playing` until the song runs. |
+| `restart_inplace.sh` | Any state → title, through the operator menu. Does not reload the DLL. |
+| `press.sh BUTTON… [--hold S] [--times N] [--gap S]` | Presses buttons (several = together). `press.sh --keypad 0\|1 DIGITS` types. |
+| `scene.sh` | Prints the current scene, `25 SONG_SELECT`. |
+| `wait_scene.sh SCENE[,SCENE…] [S]` | Until one of them is current or is logged; default 60 s. Numbers or names. |
+| `wait_log.sh REGEX [S] [--since-start]` | Until a new log line matches; prints it. |
+| `screenshot.sh [PATH]` | JPEG of the current frame. |
+| `shutdown.sh` / `kill_instance.sh --instance X` | Stops one instance (SIGTERM, then SIGKILL / SIGKILL at once). |
 
-### `launch.sh`
-- **Pre:** none (idempotent; one instance max). **Post:** SpiceAPI up, game at title/attract.
-- If the game is already running it reports the current state and exits 0.
-- Cold start runs wine with the full spice64 argument set. **`-icmphook` is
-  vital**: it fakes the AVS ICMP keepalive that Wine cannot create (raw ICMP
-  socket). Without it the game boots but network sticks at CHECKING and
-  PASELI is NOT AVAILABLE — login/payment impossible.
-- Boot to title takes ~2–4 minutes; the script polls (`wait_for_api` +
-  `wait_for_title`), no manual waiting needed.
+`kill_instance.sh`, `deploy_dll.sh` and `set_config.sh` insist on an explicit instance.
 
-### `screenshot.sh [OUTPUT_PATH]`
-- **Pre:** game running. **Post:** JPEG at OUTPUT_PATH (default timestamped in /tmp), path echoed.
-
-### `login.sh <CARD_ID> <PIN>`
-- **Pre:** title/attract (demo frames fine), nobody carded in, eamuse ONLINE,
-  existing card profile. **Post:** P1 logged in, GALAXY PLAY (PASELI) paid,
-  at SELECT MUSIC.
-- The canonical, deterministic card-in sequence (fixed sleeps, no frame
-  analysis): card insert → Start (language) → PIN → Start ×4 (profile/mode)
-  → Menu Down ×3 + Start ×2 (GALAXY PLAY payment + CAUTION skip).
-- **Do not add screens/steps here without re-validating on the cabinet** —
-  every downstream flow builds on this exact sequence.
-
-### `to_song_select.sh <CARD_ID> <PIN>`
-- Thin wrapper: runs `login.sh` with the same args, waits for the
-  CAUTION→logo→SELECT MUSIC transition to settle, saves a reference
-  screenshot. Same pre/post as `login.sh`.
-
-### `open_options.sh [PLAYER]`
-- **Pre:** at SELECT MUSIC (or difficulty confirm). **Post:** "P1 Option"
-  overlay open on the Basic tab (SCROLL SPEED / DANCE GAUGE / ARROW
-  PLACEMENT; more tabs incl. MODS via Menu Left/Right).
-- Keypad key 9 = OPTION (see the on-screen numpad legend). It **toggles** —
-  run again to close. PLAYER 0 = P1 keypad (default), 1 = P2.
-
-### `start_song.sh`
-- **Pre:** at SELECT MUSIC, a song highlighted, options overlay CLOSED.
-  **Post:** in GAME PLAY (selected song, last-used difficulty).
-- Start ×2 (song → difficulty confirm), then waits out the intro splash.
-
-### `restart_inplace.sh`
-- **Pre:** game running (any state, even mid-gameplay; in-progress session is
-  lost). **Post:** soft-rebooted, back at title/attract (~80–120s).
-- Much faster than shutdown + launch — prefer it between test iterations.
-- Mechanism: `Test` button → operator menu (cursor on I/O CHECK) →
-  `P1 Menu Up` (wraps to last item, GAME MODE) → `P1 Start`.
-
-### `shutdown.sh`
-- **Pre:** none (no-op if not running). **Post:** spice64/wine stopped,
-  SpiceAPI dead. Tries `control exit` first, falls back to `pkill -f spice64`.
+`wait_scene.sh` and `wait_log.sh` see what is logged after they start. For something a
+press triggers at once, start the wait first (`./wait_log.sh … & ./press.sh …; wait`)
+or use `--since-start`.
 
 ### `click.sh`, `hold.sh`, `drag.sh`, `scroll.sh`, `rclick.sh`, `tap2.sh` (synthetic touch / mouse input)
 - **Pre:** game running with the hook's debug synthetic contact source on:
@@ -178,6 +116,23 @@ holds `DDR_DIR` (game install) and `WINE_BIN` (CrossOver wine).
   100 ms apart. The file is created atomically (temp file + hard link); while
   an unread one exists the script waits up to 3 s, then fails.
 
+## State map
+
+```
+boot ──> title / attract loop (14 <-> 16; card reader live throughout)
+           │ card on reader 0
+         LANGUAGE_SELECT (42) ── Start ──> EAM_ENTRY (19): PIN, profile
+           │   ALREADYEAPASS_INPUTPASSWORD  -> type the PIN
+           │   CREDIT_EACOIN_CHECKIN_SUCCESS -> profile shown, Start
+           │   CREDIT_EACOIN_SELECTMODE     -> alone: hold Start 1 s; two players: Start
+         MODE_SELECT (20) ── Start ──> payment window, cursor on [Back]
+           │   Menu Down x1 PREMIUM, x2 NORMAL, x3 GALAXY; Start pays; Start again on "Next"
+           │   (two players: both sides do all of it)
+         CAUTION (21) ──> 24 ──> SONG_SELECT (25; takes input ~1 s later)
+           │ Start (difficulty panel), Start
+         26 -> 27 -> GAMEPLAY (28; song starts ~5 s later) -> 29 -> RESULTS_DETAIL (30)
+```
+
 ## Button inventory (`spice2x-cli buttons read`)
 
 ```
@@ -192,31 +147,37 @@ Panel = dance pad arrows (gameplay); Menu = cabinet menu buttons (UI
 navigation). Keypads are separate: `cli keypads write <0|1> "<digits>"`
 (PIN entry, numpad shortcuts like 9=OPTION at song select).
 
-## Timing quirks
+## Timings
 
-- **Attract cycle:** title screen and DEMONSTRATION gameplay alternate
-  (~60–70s per cycle). `is_title_screen` only matches the green title frame,
-  so a "not at title" report may just mean mid-demo — `wait_for_title` rides
-  the cycle out. Card insert works during demos too.
-- **Eco mode:** after idling, the title dims to a near-black frame with only
-  the green "Scan your e-amusement pass" strip. `is_title_screen` has a
-  special case for it (dark frame + green strip at y≈620–665).
-- **Boot:** pure black for a long time; SpiceAPI comes up well before the
-  title (~2–4 min total). Green transition splashes (CAUTION, logo) look
-  like the title to naive average-color checks — beware in new checks.
-- **Post-boot network:** the bottom bar goes CHECKING → ONLINE within ~a
-  minute of reaching the title. Don't card in while CHECKING.
+Measured on an M3 Pro with build 20260915, before → after `nav.py`:
+
+| | before | after |
+|---|---|---|
+| Launch → title | 26 s | 20 s (22–25 s with another instance running or starting) |
+| Title → MODE SELECT | ~19 s | 12 s (two players 15 s) |
+| Title → song select | 38 s | 21–24 s |
+| Song select → GAMEPLAY scene | 17.5 s | 2 s (song playing: 7 s) |
+| Soft restart → title | 80–120 s (documented) | 8 s |
+| Shutdown | ~26 s (from the code) | 0.2 s |
+
+What remains is the game's own loading and animation. On a cold boot 10 s of it is
+a wait on the hardware check's E-AMUSEMENT row; the server's answers don't shorten it.
+
+## Two instances at once
+
+- Both keep 120 fps during a song, at ~135–165% CPU each (of 1200%).
+- `fps_unlock.selected: 60` is not a cap: windowed, the game follows the display's
+  120 Hz. `30` does cap, and drops an instance to ~28% CPU.
+- Both play audio through the same output without disturbing each other.
 
 ## Troubleshooting
 
-- **Network stuck at CHECKING / "PASELI cannot be used":** the launch was
-  missing `-icmphook` (see `launch.sh`), or the bemani-buddy eamuse server
-  (127.0.0.1:5720) is down. Relaunch with the flag; don't touch the server.
-- **Hung/crashed:** `pkill -f spice64`, then `launch.sh`.
-- **Game log:** `<install>/log.txt` (install dir in `lib.sh`; path has spaces
-  — quote it). Wine/launcher output: `/tmp/ddr_run.log`.
-- **Sequence desynced mid-flow** (wrong screen for the next press):
-  `restart_inplace.sh` and start over from title.
-- **SpiceAPI dead but process alive:** the API notification toasts in-game
-  show connect/disconnect spam; if `cli info launcher` fails repeatedly,
-  treat as hung.
+- **Network stuck at CHECKING / no PASELI:** launched without `-icmphook`, or the
+  server is down.
+- **Boot hangs:** seen once, with no log output after `devicehook: init`. `launch.sh`
+  kills and retries once after 20 s of silence.
+- **Lost in a flow:** `scene.sh` and `screenshot.sh`, then `restart_inplace.sh`.
+- **Logs:** `<instance>/log.txt`; `launch.sh` keeps a clone's previous one as
+  `log.prev.txt`. Deaths are in `ddr_hook_crash.log`.
+- **Locked Mac / display off:** not tested. `launch.sh` holds `caffeinate -di` while
+  the game runs, so the display does not idle off.

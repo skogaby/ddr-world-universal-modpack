@@ -4,7 +4,7 @@
 # Precondition:  game running with `touch_controls.debug_input_file: true`.
 # Postcondition: a Down at canvas (X1, Y1), moves along the line every 16 ms,
 #                an Up at (X2, Y2) after MS milliseconds (default 300) queued.
-# Usage: drag.sh [--host HOST] [--port PORT] [--password PASS] X1 Y1 X2 Y2 [MS] [--touch]
+# Usage: drag.sh [common flags] X1 Y1 X2 Y2 [MS] [--touch]
 #   short MS + long distance = a flick; X2 / Y2 may be negative or past the
 #   canvas (up to one canvas off screen) for a drag that leaves the window
 set -e
