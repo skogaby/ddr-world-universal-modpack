@@ -46,6 +46,7 @@ pub mod multiplayer_bot;
 pub mod music_wheel_song_length;
 pub mod non_native_os_support;
 pub mod note_types_expansion;
+pub mod online_battle;
 pub mod overlay_element_styling;
 pub mod per_song_judgement_offsets;
 pub mod player_perspective;

@@ -110,7 +110,7 @@ use crate::mods::config;
 use crate::mods::mod_trait::{Mod, ModContext};
 use crate::mods::power_user_statistics::data_feed;
 use crate::services::{scene_manager, song_reset};
-use crate::types::scenes::scene;
+use crate::types::scenes::{is_play, scene};
 use crate::{log_info, log_warn};
 
 /// Gates the scene/song-reset callback bodies: snapshot dispatch means a
@@ -404,7 +404,7 @@ fn register_receptor_row(initial: receptor_color::ReceptorFlash) {
 /// white word (no re-drive) under a violet combo (see
 /// `state::combo_is_all_smarv`).
 fn is_play_scene(scene_id: i32) -> bool {
-    scene_id == scene::GAMEPLAY || scene_id == scene::ATTRACT_DEMO
+    is_play(scene_id) || scene_id == scene::ATTRACT_DEMO
 }
 
 /// Per-song report (Step 1's cabinet demo) for every side that saw a

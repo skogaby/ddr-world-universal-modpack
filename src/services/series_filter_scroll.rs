@@ -430,7 +430,7 @@ pub fn init(signatures: &SignatureStore) -> bool {
 
     if scene_manager::is_available() {
         let cb_id = scene_manager::on_scene_change(Box::new(|_prev, next| {
-            if next != crate::types::scenes::scene::SONG_SELECT {
+            if !crate::types::scenes::is_song_select(next) {
                 deactivate_scroll();
             }
         }));

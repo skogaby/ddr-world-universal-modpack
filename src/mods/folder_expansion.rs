@@ -46,7 +46,8 @@
 //! - **`folder_has_songs`** detour (only with ≥1 custom folder) — forwards to
 //!   the original and forces `true` for native genre bits 0–9 and every
 //!   configured `bit_index`.
-//! - **`folder_apply_to_model`** + **`selectmusic_source_list`** detours (only
+//! - **`folder_apply_to_model`** detour + a `services::song_list_filter`
+//!   contributor (only
 //!   with ≥1 `exclude_from_all_music` folder) — ALL MUSIC exclusion. The game
 //!   filters a genre folder by copying the folder's per-chart filter function
 //!   (the `filter_functor_slot` `std::tr1::function<bool(shared_ptr
@@ -57,13 +58,11 @@
 //!   `selectmusic_source_list(model, side, any_filter_active)`, which returns
 //!   the model's per-side base `vector<shared_ptr<ChartMetadata>>`. The
 //!   `folder_apply_to_model` detour records the applied folder's type id
-//!   (`FolderProperty+0`); while it is ALL MUSIC (7) the source-list detour
-//!   returns a shallow copy of the original vector minus every holder for
+//!   (`FolderProperty+0`); while it is ALL MUSIC (7) the contributor leaves
+//!   out every holder for
 //!   which one of the excluded folders' own `lambda20` filter functors
 //!   (built with `folder_filter_functor_ctor` and invoked through its
-//!   `_Do_call` slot) says "member". The copy is non-owning — the caller
-//!   copy-assigns it (taking its own references) on the same thread before
-//!   anything can mutate the base list — so no refcount is touched except the
+//!   `_Do_call` slot) says "member". No refcount is touched except the
 //!   +1 handed to `_Do_call`, which consumes its by-value `shared_ptr`
 //!   argument. Membership semantics are therefore identical to the folder's
 //!   (incl. the `property`/`property_old` fallback and the bit-8 quirk) with
@@ -158,6 +157,7 @@ use crate::core::{afp, arc, ifs};
 use crate::mods::mod_trait::{Mod, ModContext};
 use crate::services::afp_patcher;
 use crate::services::avs_layeredfs::mod_paths;
+use crate::services::song_list_filter;
 use crate::{log_debug, log_error, log_info, log_warn};
 use retour::GenericDetour;
 use serde::{Deserialize, Serialize};
@@ -747,20 +747,16 @@ unsafe extern "C" fn folder_has_songs_hook(functor: *const u8) -> bool {
 
 // ── ALL MUSIC exclusion ──────────────────────────────────────────────
 //
-// See the module doc ("folder_apply_to_model + selectmusic_source_list").
+// See the module doc ("folder_apply_to_model" + `song_list_filter`).
 
 /// `folder_apply_to_model`: __fastcall(RCX=ctx, RDX=folder_property)
 type FolderApplyFn = unsafe extern "C" fn(*mut u8, *mut u8);
-/// `selectmusic_source_list`: __fastcall(RCX=model, EDX=side, R8B=any_filter_active)
-/// → `vector<shared_ptr<ChartMetadata>>*` ({begin, end, cap} of 16-byte holders).
-type SourceListFn = unsafe extern "C" fn(*mut u8, i32, u8) -> *mut u8;
 /// `std::tr1::function` impl `_Do_call` slot (vtable[1]) of the game's folder
 /// filter functor: __fastcall(RCX=impl, RDX=&shared_ptr<ChartMetadata>) → bool.
 /// Consumes (releases) the by-value `shared_ptr` it is handed.
 type FilterDoCallFn = unsafe extern "C" fn(*mut u8, *mut u8) -> u8;
 
 static mut APPLY_FOLDER_HOOK: Option<GenericDetour<FolderApplyFn>> = None;
-static mut SOURCE_LIST_HOOK: Option<GenericDetour<SourceListFn>> = None;
 
 /// Type id (`FolderProperty+0`) of the folder most recently applied to the
 /// song-select model. 0 until the first `folder_apply_to_model` call.
@@ -795,10 +791,8 @@ const GAMEWORK_FOLDER_TYPE_OFFSET: usize = 0x1C;
 /// exactly when its type id is listed here.
 static mut FILTER_MENU_FOLDERS: Vec<(u32, *mut u8)> = Vec::new();
 
-/// One-shot log guards for the first modal-gate spoof / membership pass.
+/// One-shot log guard for the first modal-gate spoof.
 static FILTER_MENU_GATE_LOGGED: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-static FILTER_MENU_LIST_LOGGED: std::sync::atomic::AtomicBool =
     std::sync::atomic::AtomicBool::new(false);
 
 /// Membership functor of the `filter_menu` folder with this type id.
@@ -854,7 +848,7 @@ unsafe extern "C" fn input_setup_hook(view: *mut u8, component: *mut u8, a3: usi
     }
 }
 
-/// What the source-list detour keeps of the model's base list.
+/// What the song list keeps of the model's base list.
 #[derive(Clone, Copy)]
 enum ListView {
     /// ALL MUSIC: everything except the excluded folders' songs.
@@ -863,17 +857,6 @@ enum ListView {
     Folder(*mut u8),
 }
 
-/// Our shallow copy of the model's base list: the `{begin, end, cap}` header
-/// the detour returns, and the backing storage it points into. Non-owning —
-/// see the module doc. Only ever touched on the game's select-music thread.
-static mut FILTERED_LIST_HEADER: [usize; 3] = [0; 3];
-static mut FILTERED_LIST_BUF: Vec<[usize; 2]> = Vec::new();
-
-/// One-shot log guard for the first successful exclusion pass.
-static EXCLUSION_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-/// Size of one `shared_ptr<ChartMetadata>` holder `{obj, ctrl}`.
-const HOLDER_SIZE: usize = 16;
 /// `_Ref_count_base` strong-count offset inside the control block.
 const CTRL_USES_OFFSET: usize = 0x8;
 /// `_Do_call` slot index in a `std::tr1::function` impl vtable.
@@ -923,103 +906,27 @@ unsafe fn functor_matches(functor: *mut u8, holder: &[usize; 2]) -> bool {
     do_call(functor, copy.as_mut_ptr() as *mut u8) != 0
 }
 
-/// Build the `view` of `orig` (a `vector<shared_ptr<ChartMetadata>>`) into
-/// `FILTERED_LIST_*`. Returns the header pointer, or `None` when the input
-/// is not readable (caller falls back to `orig`).
-unsafe fn build_filtered_source_list(orig: *mut u8, view: ListView) -> Option<*mut u8> {
-    if !memory::is_readable(orig, 24) {
-        return None;
-    }
-    let begin = memory::read_ptr(orig) as usize;
-    let end = memory::read_ptr(orig.add(8)) as usize;
-    if begin == 0 || end < begin || (end - begin) % HOLDER_SIZE != 0 {
-        return None;
-    }
-    let count = (end - begin) / HOLDER_SIZE;
-    if count > 0 && !memory::is_readable(begin as *const u8, end - begin) {
-        return None;
-    }
-    let functors = &*std::ptr::addr_of!(EXCLUDE_FUNCTORS);
-    let buf = &mut *std::ptr::addr_of_mut!(FILTERED_LIST_BUF);
-    buf.clear();
-    buf.reserve(count);
-    let src = std::slice::from_raw_parts(begin as *const [usize; 2], count);
-    let mut dropped = 0usize;
-    for holder in src {
-        let keep = match view {
-            ListView::AllMusic => !functors.iter().any(|&f| functor_matches(f, holder)),
-            ListView::Folder(functor) => functor_matches(functor, holder),
-        };
-        if keep {
-            buf.push(*holder);
-        } else {
-            dropped += 1;
+/// What the song list is to show now. `None`: all of it.
+fn list_view() -> Option<ListView> {
+    let current = CURRENT_FOLDER_TYPE.load(std::sync::atomic::Ordering::Acquire);
+    unsafe {
+        if current == ALL_MUSIC_TYPE_ID {
+            let functors = &*std::ptr::addr_of!(EXCLUDE_FUNCTORS);
+            return (!functors.is_empty()).then_some(ListView::AllMusic);
         }
+        filter_menu_functor(current).map(ListView::Folder)
     }
-    match view {
-        ListView::AllMusic => {
-            if !EXCLUSION_LOGGED.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                log_info!(
-                    "FolderExpansion: ALL MUSIC exclusion active — hid {} of {} chart entries",
-                    dropped,
-                    count
-                );
-            }
-        }
-        ListView::Folder(_) => {
-            if !FILTER_MENU_LIST_LOGGED.swap(true, std::sync::atomic::Ordering::AcqRel) {
-                log_info!(
-                    "FolderExpansion: filter-menu folder list — {} of {} chart entries are members",
-                    count - dropped,
-                    count
-                );
-            }
-        }
-    }
-    let base = buf.as_ptr() as usize;
-    let header = &mut *std::ptr::addr_of_mut!(FILTERED_LIST_HEADER);
-    header[0] = base;
-    header[1] = base + buf.len() * HOLDER_SIZE;
-    header[2] = base + buf.capacity() * HOLDER_SIZE;
-    Some(header.as_mut_ptr() as *mut u8)
 }
 
-/// Hook callback for `selectmusic_source_list`. Pass-through unless the model
-/// is showing ALL MUSIC with at least one folder excluded, or a `filter_menu`
-/// folder (whose membership is applied here instead of by an override filter).
-unsafe extern "C" fn selectmusic_source_list_hook(
-    model: *mut u8,
-    side: i32,
-    any_filter_active: u8,
-) -> *mut u8 {
-    let orig = match *std::ptr::addr_of!(SOURCE_LIST_HOOK) {
-        Some(ref hook) => hook.call(model, side, any_filter_active),
-        None => return std::ptr::null_mut(),
-    };
-    if orig.is_null() {
-        return orig;
-    }
-    let current = CURRENT_FOLDER_TYPE.load(std::sync::atomic::Ordering::Acquire);
-    let view = if current == ALL_MUSIC_TYPE_ID {
-        if (*std::ptr::addr_of!(EXCLUDE_FUNCTORS)).is_empty() {
-            return orig;
+/// The song list's contributor (`services::song_list_filter`).
+unsafe fn list_keeps(entry: &song_list_filter::Entry) -> bool {
+    match list_view() {
+        Some(ListView::AllMusic) => {
+            let functors = &*std::ptr::addr_of!(EXCLUDE_FUNCTORS);
+            !functors.iter().any(|&f| functor_matches(f, entry))
         }
-        ListView::AllMusic
-    } else {
-        match filter_menu_functor(current) {
-            Some(functor) => ListView::Folder(functor),
-            None => return orig,
-        }
-    };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        build_filtered_source_list(orig, view)
-    })) {
-        Ok(Some(filtered)) => filtered,
-        Ok(None) => orig,
-        Err(_) => {
-            log_error!("FolderExpansion: panic filtering the source list — passing through");
-            orig
-        }
+        Some(ListView::Folder(functor)) => functor_matches(functor, entry),
+        None => true,
     }
 }
 
@@ -1382,7 +1289,6 @@ pub struct FolderExpansionMod {
     game_malloc: *const u8,
     // ALL MUSIC exclusion hook targets (optional signatures; null = feature unavailable)
     apply_folder_fn: *const u8,
-    source_list_fn: *const u8,
     // Filter menu in custom folders (optional signatures; null = feature unavailable)
     input_setup_fn: *const u8,
     folder_type_global: *const u8,
@@ -1406,7 +1312,6 @@ impl FolderExpansionMod {
             has_songs_fn: std::ptr::null(),
             game_malloc: std::ptr::null(),
             apply_folder_fn: std::ptr::null(),
-            source_list_fn: std::ptr::null(),
             input_setup_fn: std::ptr::null(),
             folder_type_global: std::ptr::null(),
             gameplay_obj_alloc_size: std::ptr::null(),
@@ -1485,8 +1390,8 @@ impl FolderExpansionMod {
 
     /// Set up the two song-list features: ALL MUSIC exclusion (`excluded`)
     /// and the filter menu inside custom folders (`filter_menu`, each with
-    /// its custom type id). Both ride the `folder_apply_to_model` +
-    /// `selectmusic_source_list` detours; the filter menu also needs the
+    /// its custom type id). Both ride the `folder_apply_to_model`
+    /// detour and `services::song_list_filter`; the filter menu also needs the
     /// input-registration detour. Any missing prerequisite logs a WARN and
     /// leaves the affected feature off: ALL MUSIC unchanged, or the folder
     /// built with its ordinary fixed list.
@@ -1496,7 +1401,7 @@ impl FolderExpansionMod {
         filter_menu: &[(u32, &CustomFolderEntry)],
     ) {
         if self.apply_folder_fn.is_null()
-            || self.source_list_fn.is_null()
+            || !song_list_filter::is_available()
             || self.filter_functor_ctor.is_null()
         {
             log_warn!(
@@ -1540,9 +1445,7 @@ impl FolderExpansionMod {
                 return;
             }
             CURRENT_FOLDER_TYPE.store(0, std::sync::atomic::Ordering::Release);
-            EXCLUSION_LOGGED.store(false, std::sync::atomic::Ordering::Release);
             FILTER_MENU_GATE_LOGGED.store(false, std::sync::atomic::Ordering::Release);
-            FILTER_MENU_LIST_LOGGED.store(false, std::sync::atomic::Ordering::Release);
 
             let apply_target: FolderApplyFn = std::mem::transmute(self.apply_folder_fn);
             if let Err(e) = crate::core::hooks::install_enabled(
@@ -1557,16 +1460,12 @@ impl FolderExpansionMod {
                 functors.clear();
                 return;
             }
-            let list_target: SourceListFn = std::mem::transmute(self.source_list_fn);
-            if let Err(e) = crate::core::hooks::install_enabled(
-                std::ptr::addr_of_mut!(SOURCE_LIST_HOOK),
-                list_target,
-                selectmusic_source_list_hook,
-            ) {
-                log_error!(
-                    "FolderExpansion: failed to hook selectmusic_source_list: {}",
-                    e
-                );
+            if !song_list_filter::contribute(song_list_filter::Contributor {
+                id: "folder-expansion",
+                is_active: || list_view().is_some(),
+                keeps: list_keeps,
+            }) {
+                log_error!("FolderExpansion: the song list can't be filtered");
                 APPLY_FOLDER_HOOK = None;
                 functors.clear();
                 return;
@@ -2060,15 +1959,11 @@ impl Mod for FolderExpansionMod {
             .signatures
             .get_address("folder_apply_to_model")
             .unwrap_or(std::ptr::null());
-        self.source_list_fn = ctx
-            .signatures
-            .get_address("selectmusic_source_list")
-            .unwrap_or(std::ptr::null());
         if config
             .custom_folders
             .iter()
             .any(|f| f.exclude_from_all_music || f.filter_menu)
-            && (self.apply_folder_fn.is_null() || self.source_list_fn.is_null())
+            && (self.apply_folder_fn.is_null() || !song_list_filter::is_available())
         {
             log_warn!(
                 "FolderExpansion: folder_apply_to_model / selectmusic_source_list unresolved — exclude_from_all_music / filter_menu unavailable"
@@ -2293,7 +2188,7 @@ impl Mod for FolderExpansionMod {
             REGISTER_HOOK = None;
             HAS_SONGS_HOOK = None;
             APPLY_FOLDER_HOOK = None;
-            SOURCE_LIST_HOOK = None;
+            song_list_filter::withdraw("folder-expansion");
             INPUT_SETUP_HOOK = None;
             (*std::ptr::addr_of_mut!(FILTER_MENU_FOLDERS)).clear();
             CUSTOM_FOLDERS_CREATED = false;

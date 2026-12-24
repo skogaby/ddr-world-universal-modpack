@@ -54,7 +54,7 @@ use crate::services::avs_layeredfs::atlas_cloner::{
 };
 use crate::services::avs_layeredfs::mod_paths;
 use crate::services::{bm2d_api, scene_manager, selectmusic_highlight, stage_records, wheel_cards};
-use crate::types::scenes::scene;
+use crate::types::scenes::is_song_select;
 use crate::{log_info, log_warn};
 
 use super::assets::{CACHE_ROOT, MOD_ROOT};
@@ -422,7 +422,7 @@ fn on_card_bound(ev: &wheel_cards::CardBound) {
 /// side's KIND cursor exactly like the game (`holder_difficulty`) and
 /// re-bind the side's lamp widget when the chart is an S-MFC.
 fn after_refresh(this: *mut u8, holder: *const u8, mcode: i32) {
-    if scene_manager::current_scene() != scene::SONG_SELECT {
+    if !is_song_select(scene_manager::current_scene()) {
         return;
     }
     let Some(layer_id) = layer_id_of(this, CARD_LAYER_OBJ, &WARN_LAYER, "card") else {
@@ -480,7 +480,7 @@ unsafe extern "C" fn panel_refresh_hook(this: *mut u8) {
 /// displayed rows and re-bind the CLEAR RANK lamp of every row whose
 /// `(highlighted mcode, style, rows[r])` chart is an S-MFC.
 fn after_panel_refresh(this: *mut u8) {
-    if scene_manager::current_scene() != scene::SONG_SELECT {
+    if !is_song_select(scene_manager::current_scene()) {
         return;
     }
     let Some(layer_id) = layer_id_of(this, PANEL_LAYER_OBJ, &WARN_PANEL_LAYER, "difficulty panel")
@@ -539,7 +539,7 @@ unsafe extern "C" fn record_refresh_hook(this: *mut u8) {
 /// 0..4 whose `(highlighted mcode, style, row)` chart is an S-MFC, re-bind
 /// `side_<n>p_usr/info_<n>p_usr/item_<rr>_usr/fc_usr`.
 fn after_record_refresh(this: *mut u8) {
-    if scene_manager::current_scene() != scene::SONG_SELECT {
+    if !is_song_select(scene_manager::current_scene()) {
         return;
     }
     let Some(layer_id) = layer_id_of(this, RECORD_LAYER_OBJ, &WARN_RECORD_LAYER, "record panel")

@@ -226,6 +226,7 @@ pub fn on_ea3_boot(cb: fn(bool)) {
     }
 }
 
+#[cfg(windows)]
 fn run_ea3_boot_callbacks() {
     let cbs: Vec<fn(bool)> = EA3_BOOT_CALLBACKS
         .lock()
@@ -510,6 +511,52 @@ enum Applied {
     AlreadySet,
 }
 
+/// What the launcher boots the e-amusement library with.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BootConfig {
+    /// `/ea3/network/services`: the service's URL, the launcher's own override
+    /// applied.
+    pub services: String,
+    /// `/ea3/id/pcbid`.
+    pub pcbid: String,
+    /// The software id as the game presents it.
+    pub soft_id: String,
+}
+
+static BOOT_CONFIG: std::sync::OnceLock<BootConfig> = std::sync::OnceLock::new();
+
+/// The ea3 configuration, once the launcher has booted it (`None` before, and
+/// when it could not be read).
+pub fn boot_config() -> Option<&'static BootConfig> {
+    BOOT_CONFIG.get()
+}
+
+/// Remember the configuration the library is about to be booted with. After
+/// [`apply_override`], so that the software id is the final one.
+#[cfg(windows)]
+unsafe fn remember_boot_config(ea3: *mut u8) {
+    let Some(api) = *addr_of!(PROPERTY_API) else {
+        return;
+    };
+    if ea3.is_null() || !memory::is_readable(ea3, 8) {
+        return;
+    }
+    let read = |path: &[u8]| read_str(&api, ea3, path).unwrap_or_default();
+    let part = |path: &[u8]| read_str(&api, ea3, path).unwrap_or_else(|| "?".into());
+    let config = BootConfig {
+        services: read(b"network/services\0"),
+        pcbid: read(b"id/pcbid\0"),
+        soft_id: compose_soft_id(
+            &part(b"soft/model\0"),
+            &part(b"soft/dest\0"),
+            &part(b"soft/spec\0"),
+            &part(b"soft/rev\0"),
+            &part(b"soft/ext\0"),
+        ),
+    };
+    let _ = BOOT_CONFIG.set(config);
+}
+
 #[cfg(windows)]
 unsafe extern "C" fn ea3_boot_hook(ea3: *mut u8) {
     let Some(hook) = (&*addr_of!(EA3_BOOT_HOOK)).as_ref() else {
@@ -547,14 +594,23 @@ unsafe extern "C" fn ea3_boot_hook(ea3: *mut u8) {
             );
         }
     }
+    if catch_unwind(AssertUnwindSafe(|| remember_boot_config(ea3))).is_err() {
+        log_warn!("ident_override: panic while reading the ea3 config");
+    }
     hook.call(ea3);
 }
 
 /// Read a `str` child of `node` into an owned String ("?" when unreadable).
 #[cfg(windows)]
 unsafe fn read_str_child(api: &PropertyApi, node: *mut u8, name: &[u8]) -> String {
+    read_str(api, node, name).unwrap_or_else(|| "?".to_string())
+}
+
+/// Read the `str` at `path` below `node`.
+#[cfg(windows)]
+unsafe fn read_str(api: &PropertyApi, node: *mut u8, name: &[u8]) -> Option<String> {
     debug_assert!(name.ends_with(b"\0"));
-    let mut buf = [0u8; 32];
+    let mut buf = [0u8; 512];
     let status = (api.node_refer)(
         std::ptr::null_mut(),
         node,
@@ -564,10 +620,10 @@ unsafe fn read_str_child(api: &PropertyApi, node: *mut u8, name: &[u8]) -> Strin
         buf.len() as u32,
     );
     if status < 0 {
-        return "?".to_string();
+        return None;
     }
     let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
-    String::from_utf8_lossy(&buf[..len]).into_owned()
+    Some(String::from_utf8_lossy(&buf[..len]).into_owned())
 }
 
 /// Rewrite `soft/rev` under the `/ea3` node to [`OVERRIDE_REV`]. Returns the

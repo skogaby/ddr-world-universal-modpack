@@ -51,8 +51,8 @@ use super::compose::{self, TIMING_LIMIT};
 use super::store;
 use crate::mods::mod_trait::ModContext;
 use crate::services::judge_hook::{self, Priority};
-use crate::services::{scene_manager, stage_records};
-use crate::types::scenes::scene;
+use crate::services::{battle_session, scene_manager, stage_records};
+use crate::types::scenes::{battle, is_play, is_song_select, scene};
 use crate::{log_debug, log_info, log_warn};
 
 // `ddr::player::Option` is inlined into the side context (PlayerWork) at a
@@ -218,20 +218,20 @@ fn on_scene_change(prev: i32, next: i32) {
 
     // Restore FIRST: prev==28 must win over anything else this transition
     // means (it precedes the savekind-2 marshal by a whole loader scene).
-    if prev == scene::GAMEPLAY {
+    if is_play(prev) {
         restore_all("gameplay exit");
     }
 
-    if scene::is_stage_entry(prev, next) {
+    if scene::is_stage_entry(prev, next) || next == battle::STAGE_INDICATOR {
         // Lock the wheel code for the upcoming song (the song-select →
         // stage hand-off: 25 → 26, or 25 → 27 on builds without 26).
         let code = super::ui::current_code();
         if let Ok(mut guard) = LOCKED_CODE.lock() {
             *guard = code;
         }
-    } else if next == scene::GAMEPLAY {
+    } else if is_play(next) {
         arm_sides();
-    } else if next == scene::SONG_SELECT {
+    } else if is_song_select(next) {
         // Sweep: nothing may survive back to the wheel.
         for side in 0..2 {
             if ACTIVE[side].load(Ordering::Acquire) {
@@ -253,7 +253,7 @@ fn on_scene_change(prev: i32, next: i32) {
 /// but check belt-and-braces when the session-state decode is available.
 fn arm_sides() {
     let event = stage_records::event_mode().unwrap_or(0);
-    if event != 0 {
+    if event != 0 && !battle_session::in_battle() {
         PENDING[0].store(false, Ordering::Release);
         PENDING[1].store(false, Ordering::Release);
         return;

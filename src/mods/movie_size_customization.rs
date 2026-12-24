@@ -54,7 +54,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::mods::mod_trait::{Mod, ModContext};
 use crate::services::custom_options::{self, EnumValue, PersistMode, RegisterSpec};
 use crate::services::scene_manager;
-use crate::types::scenes::scene;
+use crate::types::scenes::is_song_select;
 use crate::{log_info, log_warn};
 
 /// The option id (and thus wire field `mod_customize_movie_size`, texture
@@ -261,7 +261,7 @@ impl Mod for MovieSizeCustomizationMod {
         // same value); under the SaveOnly JSON fallback it drives the cached
         // / player-chosen value into Customize instead.
         self.scene_cb_id = Some(scene_manager::on_scene_change(Box::new(|_old, new| {
-            if new == scene::SONG_SELECT {
+            if is_song_select(new) {
                 sync_with_game(0);
                 sync_with_game(1);
             }

@@ -31,7 +31,7 @@ use crate::core::hooks;
 use crate::core::memory;
 use crate::core::signatures::SignatureStore;
 use crate::services::{scene_manager, selectmusic_highlight};
-use crate::types::scenes::scene;
+use crate::types::scenes::is_song_select;
 use crate::{log_info, log_warn};
 
 /// `fn(this, flag: u8)` — the header-card refresh.
@@ -117,7 +117,7 @@ fn dispatch(this: *mut u8) {
         Ok(s) if !s.is_empty() => s.clone(),
         _ => return,
     };
-    if !scene_manager::is_available() || scene_manager::current_scene() != scene::SONG_SELECT {
+    if !scene_manager::is_available() || !is_song_select(scene_manager::current_scene()) {
         return;
     }
     if this.is_null() || !memory::is_readable(unsafe { this.add(CARD_SONG_HOLDER) }, 8) {

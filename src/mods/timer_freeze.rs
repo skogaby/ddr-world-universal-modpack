@@ -20,9 +20,14 @@
 //! the hide takes effect at the next timer show (scene entry / timer reset) —
 //! a timer already on screen when the mod is toggled keeps its current
 //! visibility until then.
+//!
+//! Both patches are taken out for the length of a two-cabinet battle.
+
+use std::sync::Mutex;
 
 use crate::core::memory;
 use crate::mods::mod_trait::{Mod, ModContext};
+use crate::services::battle_session;
 use crate::{log_info, log_warn};
 
 const JZ_OFFSET: usize = 28;
@@ -118,51 +123,94 @@ impl Mod for TimerFreezeMod {
     }
 
     fn enable(&mut self) {
-        unsafe {
-            let jz_disp = memory::read_i32(self.patch_addr.add(2) as *const u8);
-            let jmp_disp = jz_disp + 1;
-
-            let old = memory::make_writable(self.patch_addr as *const u8, JZ_SIZE);
-            memory::write_u8(self.patch_addr, 0xE9); // JMP rel32
-            memory::write_i32(self.patch_addr.add(1), jmp_disp);
-            memory::write_u8(self.patch_addr.add(5), 0x90); // NOP
-            memory::restore_protection(self.patch_addr as *const u8, JZ_SIZE, old);
+        let sites = Sites {
+            patch_addr: self.patch_addr,
+            original_bytes: self.original_bytes,
+            hide_addr: self.hide_addr,
+        };
+        if let Ok(mut active) = ACTIVE.lock() {
+            *active = Some(sites);
         }
-
-        if !self.hide_addr.is_null() {
-            unsafe {
-                let old = memory::make_writable(self.hide_addr as *const u8, SHOW_SIZE);
-                for (i, b) in SHOW_PATCH.iter().enumerate() {
-                    memory::write_u8(self.hide_addr.add(i), *b);
-                }
-                memory::restore_protection(self.hide_addr as *const u8, SHOW_SIZE, old);
-            }
+        battle_session::on_change(on_battle);
+        if !battle_session::in_battle() {
+            sites.freeze();
+        }
+        if self.hide_addr.is_null() {
+            log_info!("TimerFreeze: enabled -- timer display frozen (hide patch unavailable)");
+        } else {
             log_info!(
                 "TimerFreeze: enabled -- timer frozen and hidden (hide applies at next timer show)"
             );
-        } else {
-            log_info!("TimerFreeze: enabled -- timer display frozen (hide patch unavailable)");
         }
     }
 
     fn disable(&mut self) {
+        if let Some(sites) = ACTIVE.lock().ok().and_then(|mut active| active.take()) {
+            sites.thaw();
+        }
+        log_info!("TimerFreeze: disabled -- timer display restored");
+    }
+}
+
+/// The patched places while the mod is enabled.
+static ACTIVE: Mutex<Option<Sites>> = Mutex::new(None);
+
+/// Timers run in battle: both cabinets wait for each other's players.
+fn on_battle(begins: bool) {
+    let Some(sites) = ACTIVE.lock().ok().and_then(|active| *active) else {
+        return;
+    };
+    if begins {
+        sites.thaw();
+        log_info!("TimerFreeze: timers run during the battle");
+    } else {
+        sites.freeze();
+        log_info!("TimerFreeze: timers are frozen again");
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Sites {
+    patch_addr: *mut u8,
+    original_bytes: [u8; JZ_SIZE],
+    /// Null = unresolved, freeze only.
+    hide_addr: *mut u8,
+}
+
+unsafe impl Send for Sites {}
+
+impl Sites {
+    fn freeze(&self) {
+        let jz_disp = i32::from_le_bytes([
+            self.original_bytes[2],
+            self.original_bytes[3],
+            self.original_bytes[4],
+            self.original_bytes[5],
+        ]);
+        let mut jump = [0x90; JZ_SIZE]; // JMP rel32, NOP
+        jump[0] = 0xE9;
+        jump[1..5].copy_from_slice(&(jz_disp + 1).to_le_bytes());
+        self.write(&jump, &SHOW_PATCH);
+    }
+
+    fn thaw(&self) {
+        self.write(&self.original_bytes, &SHOW_EXPECTED);
+    }
+
+    fn write(&self, timer: &[u8; JZ_SIZE], show: &[u8; SHOW_SIZE]) {
         unsafe {
             let old = memory::make_writable(self.patch_addr as *const u8, JZ_SIZE);
-            for i in 0..JZ_SIZE {
-                memory::write_u8(self.patch_addr.add(i), self.original_bytes[i]);
+            for (i, b) in timer.iter().enumerate() {
+                memory::write_u8(self.patch_addr.add(i), *b);
             }
             memory::restore_protection(self.patch_addr as *const u8, JZ_SIZE, old);
-        }
-
-        if !self.hide_addr.is_null() {
-            unsafe {
+            if !self.hide_addr.is_null() {
                 let old = memory::make_writable(self.hide_addr as *const u8, SHOW_SIZE);
-                for (i, b) in SHOW_EXPECTED.iter().enumerate() {
+                for (i, b) in show.iter().enumerate() {
                     memory::write_u8(self.hide_addr.add(i), *b);
                 }
                 memory::restore_protection(self.hide_addr as *const u8, SHOW_SIZE, old);
             }
         }
-        log_info!("TimerFreeze: disabled -- timer display restored");
     }
 }

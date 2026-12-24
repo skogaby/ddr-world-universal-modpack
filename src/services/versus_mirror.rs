@@ -46,7 +46,7 @@ use crate::log_info;
 use crate::services::{
     custom_options, input_manager, options_scroll, scene_manager, stage_records,
 };
-use crate::types::scenes::scene;
+use crate::types::scenes::is_song_select;
 
 /// The registered row ids (static strs — option ids are compile-time
 /// constants in every consumer).
@@ -135,7 +135,7 @@ fn on_frame() {
         ENGAGED.store(false, Ordering::Release);
         return;
     }
-    if ENGAGED.load(Ordering::Acquire) || scene_manager::current_scene() != scene::SONG_SELECT {
+    if ENGAGED.load(Ordering::Acquire) || !is_song_select(scene_manager::current_scene()) {
         return;
     }
     let ids: Vec<&'static str> = lock_ids().clone();

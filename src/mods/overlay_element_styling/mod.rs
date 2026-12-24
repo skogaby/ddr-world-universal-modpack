@@ -65,7 +65,7 @@ use crate::mods::mod_trait::{Mod, ModContext};
 use crate::services::bm2d_api;
 use crate::services::custom_options::{self, RegisterSpec, ScalarFormat};
 use crate::services::scene_manager;
-use crate::types::scenes::scene;
+use crate::types::scenes::is_play;
 use crate::{log_info, log_warn};
 
 mod capture;
@@ -450,9 +450,9 @@ impl Mod for OverlayElementStylingMod {
         // Create-time slot-reuse eviction.
         if scene_manager::is_available() {
             let id = scene_manager::on_scene_change(Box::new(|prev, next| {
-                if next == scene::GAMEPLAY {
+                if is_play(next) {
                     capture::clear(false);
-                } else if prev == scene::GAMEPLAY {
+                } else if is_play(prev) {
                     capture::clear(true);
                 }
             }));

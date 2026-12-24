@@ -78,7 +78,7 @@ use crate::services::chart_length;
 use crate::services::song_rate::binding::song_code_digest;
 use crate::services::song_rate::selected_song;
 use crate::services::{bm2d_api, input_manager, scene_manager};
-use crate::types::scenes::scene;
+use crate::types::scenes::is_song_select;
 use crate::{log_info, log_warn};
 
 /// `sequence::SpriteLayer::ctor` — pure field init on a 0xF8 struct.
@@ -367,7 +367,7 @@ fn on_frame() {
         None => return,
     };
 
-    if scene_manager::current_scene() != scene::SONG_SELECT {
+    if !is_song_select(scene_manager::current_scene()) {
         // Leaving the wheel: release bitmaps once, drop cached pointers.
         if rt.displayed && !rt.sprite.is_null() {
             unsafe { apply_names(rt, &[]) };

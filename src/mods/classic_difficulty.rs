@@ -35,7 +35,7 @@ use once_cell::sync::Lazy;
 use crate::mods::mod_trait::{Mod, ModContext};
 use crate::services::{input_manager, scene_manager};
 use crate::types::buttons::*;
-use crate::types::scenes::scene;
+use crate::types::scenes::is_song_select;
 use crate::{log_info, log_warn};
 
 /// Max gap between the two taps of a pair.
@@ -142,7 +142,7 @@ fn on_input_event(event: &InputEvent) {
 
     // Taps only pair at plain music selection; leaving the scene clears the
     // side's pending taps so a stale press can't combine with a later one.
-    if scene_manager::current_scene() != scene::SONG_SELECT {
+    if !is_song_select(scene_manager::current_scene()) {
         clear_taps(side);
         return;
     }

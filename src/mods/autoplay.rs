@@ -25,8 +25,8 @@ use std::sync::{Arc, Mutex};
 use crate::mods::mod_trait::{Mod, ModContext};
 use crate::services::custom_options::{self, RegisterSpec};
 use crate::services::foot_panel_swap::{self, Controller};
-use crate::services::{scene_manager, score_guard, stage_records, widget_renderer};
-use crate::types::scenes::scene;
+use crate::services::{battle_session, scene_manager, score_guard, stage_records, widget_renderer};
+use crate::types::scenes::{is_play, is_results, is_stage_result};
 use crate::widgets::bounce::{hsv_to_rgb, Bouncer};
 use crate::widgets::text_widget::TextWidget;
 use crate::{log_info, log_warn};
@@ -129,14 +129,11 @@ fn watermark_tick(st: &Arc<Mutex<WatermarkState>>) {
         -1
     };
     let autoplay_on = side_autoplay_engaged(0) || side_autoplay_engaged(1);
-    let in_results_flow = matches!(
-        current,
-        scene::GAMEPLAY | scene::STAGE_RESULT | scene::RESULTS_DETAIL
-    );
+    let in_results_flow = is_play(current) || is_stage_result(current) || is_results(current);
 
     let mut s = st.lock().unwrap();
 
-    if current == scene::GAMEPLAY && autoplay_on {
+    if is_play(current) && autoplay_on {
         s.armed = true;
     }
     if !in_results_flow {
@@ -169,7 +166,14 @@ fn watermark_tick(st: &Arc<Mutex<WatermarkState>>) {
     }
 }
 
-fn watermark_suppressed_by_env() -> bool {
+/// Autoplay stays out of battle: the opponent is a real player. With the mark
+/// switched off by its environment variable (a developer's cabinet, which meets
+/// opponents only by room code) it may play.
+fn on_battle(begins: bool) {
+    foot_panel_swap::block_perfect(begins && !watermark_suppressed_by_env());
+}
+
+pub fn watermark_suppressed_by_env() -> bool {
     std::env::var("DDR_DISABLE_AUTOPLAY_MARK").map_or(false, |v| v.trim() == "1")
 }
 
@@ -256,6 +260,7 @@ impl Mod for AutoplayMod {
     }
 
     fn enable(&mut self) {
+        battle_session::on_change(on_battle);
         // Fail closed: an autoplayed score is fabricated, so autoplay must not
         // be usable unless the score-submission guard can suppress its upload.
         // If the guard's save hook didn't install, refuse to enable entirely —

@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use crate::core::memory;
 use crate::core::signatures::SignatureStore;
 use crate::log_warn;
-use crate::services::{bm2d_api, shutter, song_reset};
+use crate::services::{battle_session, bm2d_api, shutter, song_reset};
 
 use super::flight_hold_logic::PanelOp;
 
@@ -65,8 +65,12 @@ fn timer_field() -> Option<*mut u8> {
     memory::is_readable(field, 4).then_some(field)
 }
 
-/// The live DPS (identity for the per-DPS hold).
+/// The live DPS (identity for the per-DPS hold). None in battle: both cabinets
+/// start the song together, so it can't be held back.
 pub fn live_dps() -> usize {
+    if battle_session::in_battle() {
+        return 0;
+    }
     song_reset::live_dps().map_or(0, |p| p as usize)
 }
 

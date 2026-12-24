@@ -30,7 +30,7 @@ use crate::core::memory;
 use crate::mods::mod_trait::ModContext;
 use crate::services::custom_options::{self, PersistMode, RegisterSpec, ScalarFormat, ShowWhen};
 use crate::services::{input_manager, scene_manager};
-use crate::types::scenes::scene;
+use crate::types::scenes::is_song_select;
 use crate::{log_info, log_warn};
 
 pub const OPT_PARENT: &str = "adjust_song_offset";
@@ -148,7 +148,7 @@ fn on_frame() {
     if !ROWS_READY.load(Ordering::Acquire) || !super::is_active() {
         return;
     }
-    if scene_manager::current_scene() != scene::SONG_SELECT {
+    if !is_song_select(scene_manager::current_scene()) {
         // Leaving the wheel: clear so gameplay latching (Step 5) reads the
         // scene-26 locked copy, not a stale pointer.
         let mut poll = match POLL.lock() {

@@ -74,6 +74,8 @@ fn init() {
     // (the loader is built there); `ident_override`'s ea3_boot detour is the
     // moment gamemdx is mapped but has not run (see song_limit_expansion).
     mods::song_limit_expansion::register_ea3_boot_hook();
+    // The game sets its battle network up once, in its boot.
+    mods::online_battle::register_ea3_boot_hook();
     profiling::tick("ident_override");
 
     // 0. Centralized config store. Must be loaded BEFORE the LayeredFS init
@@ -230,6 +232,7 @@ fn init() {
         Box::new(mods::two_player_bpl_mode::TwoPlayerBplMod::new()),
         Box::new(mods::background_dancers::BackgroundDancersMod::new()),
         Box::new(mods::ddr_selection::DdrSelectionMod::new()),
+        Box::new(mods::online_battle::OnlineBattleMod::new()),
         Box::new(mods::smx_hardware::SmxHardwareMod::new()),
         // After smx_hardware (its enable order only matters for the log):
         // forced on while smx-hardware is enabled (mod_toggles).
@@ -466,6 +469,9 @@ fn init() {
     }
     // 4h4. Wheel-card events — the ONE detour on the song-select card
     // refresh (S-MFC lamp badge, StepMania preview/jacket prefetch).
+    if !services::song_list_filter::init(&signatures) {
+        log_warn!("SongListFilter unavailable -- no song can be left out of the wheel");
+    }
     if !services::wheel_cards::init(&signatures) {
         log_warn!(
             "wheel_cards unavailable -- S-MFC card lamps stay stock, StepMania previews build on open"
@@ -490,6 +496,8 @@ fn init() {
     } else {
         // Full-sanitization readiness latch (Song Playback Speed).
         crate::services::score_guard::mark_scene_manager_ready();
+        // First of the scene callbacks: the others ask it.
+        crate::services::battle_session::init();
     }
     profiling::tick("scene_manager");
 

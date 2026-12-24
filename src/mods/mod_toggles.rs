@@ -32,6 +32,7 @@ pub const DEFAULT_OFF_MODS: &[&str] = &[
     "hide-bottom-text",
     "background-dancers",
     "touch-controls",
+    "online-battle",
 ];
 
 /// `(owner, dependency)`: while `owner` is enabled, `dependency` is enabled

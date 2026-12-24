@@ -39,6 +39,8 @@
 //! do), and its optional `visible_if` predicate omits it at every tab rebuild while false. `set_row_show_when(child, parent, value)`
 //! makes a row a child of another row of the same owner, shown only while the parent is
 //! shown and holds `value`. `remove_rows_for` drops a mod's rows from its `disable()`. The
+//! `register_digit_row` adds a number typed on the pinpad: RIGHT starts an entry, which then
+//! has the keys to itself (`digit_entry.rs`) until its last digit, START (clear) or LEFT. The
 //! owning mod is authoritative: `on_change` fires first, then the store mirrors the value.
 //!
 //! ## Themes and animated backgrounds
@@ -83,6 +85,7 @@
 
 pub(crate) mod chrome;
 mod chrome_loader;
+mod digit_entry;
 mod input;
 mod layout;
 pub(crate) mod model;
@@ -95,9 +98,10 @@ mod touch_map;
 
 #[allow(unused_imports)]
 pub use rows::{
-    register_action_row, register_enum_row, register_scalar_row, remove_rows_for,
-    set_row_show_when, ActionCallback, ActionRowSpec, EntriesCallback, EnumRowSpec, MenuRow,
-    RowChangeCallback, RowKind, ScalarRowSpec, ToggleCallback, VisibleIf,
+    register_action_row, register_digit_row, register_enum_row, register_scalar_row,
+    remove_rows_for, set_row_show_when, ActionCallback, ActionRowSpec, DigitRowSpec,
+    EntriesCallback, EnumRowSpec, MenuRow, RowChangeCallback, RowKind, ScalarRowSpec,
+    ToggleCallback, VisibleIf,
 };
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -538,6 +542,7 @@ fn close() {
     }
     state.is_open = false;
     MENU_OPEN.store(false, Ordering::Release);
+    rows::cancel_digit_entry(&mut state);
 
     // Remember the position for the next open (+ persist through the
     // overlay_menu section — file write only, safe off the game thread).

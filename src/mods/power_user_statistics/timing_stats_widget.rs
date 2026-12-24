@@ -43,7 +43,7 @@ use crate::core::deferred_work::PendingPump;
 use crate::mods::config;
 use crate::services::bottom_text::{self, HideReason};
 use crate::services::{custom_options, scene_manager, widget_renderer};
-use crate::types::scenes::scene;
+use crate::types::scenes::{is_play, is_results, is_stage_result};
 use crate::widgets::text_widget::{TextAlignment, TextWidget};
 use crate::{log_info, log_warn};
 
@@ -664,14 +664,14 @@ pub fn disable() {
 /// a quick restart (29 → 28, which re-arms via the GAMEPLAY branch), the
 /// results → next-stage hop, final results — hides them.
 fn carries_over_from_gameplay(prev: i32, next: i32) -> bool {
-    let from_play = prev == scene::GAMEPLAY || prev == scene::STAGE_RESULT;
-    let to_results = next == scene::STAGE_RESULT || next == scene::RESULTS_DETAIL;
+    let from_play = is_play(prev) || is_stage_result(prev);
+    let to_results = is_stage_result(next) || is_results(next);
     from_play && to_results
 }
 
 /// Called from scene_manager callback to show/hide based on gameplay state.
 pub fn on_scene_change(prev: i32, next: i32) {
-    let entering_gameplay = next == scene::GAMEPLAY;
+    let entering_gameplay = is_play(next);
     let keep_shown = carries_over_from_gameplay(prev, next);
     let st = state().clone();
     if let Ok(mut s) = st.lock() {
@@ -740,7 +740,7 @@ fn raise_above_hud() {
         if !s.raise_pump.begin(generation)
             || !s.visible
             || s.raised
-            || scene_manager::current_scene() != scene::GAMEPLAY
+            || !is_play(scene_manager::current_scene())
             || crate::mods::mod_menu::is_open()
         {
             return;

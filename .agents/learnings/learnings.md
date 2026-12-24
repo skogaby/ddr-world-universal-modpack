@@ -2295,3 +2295,23 @@ and re-places the layers at once — only while the cover is shown. To land on a
 without the Option pointer: send −1000 (kind 1: +1000) then +p (kind 1: −p) in the same update;
 only the final placement is drawn. Edges: top `h·p/100`, bottom `h − h·p/100`, `h` = the layer's
 `afp_layer_get_info` height (720 live on the Mac).
+
+## A function's `.pdata` entry may be only a piece of it (2026-12-23)
+
+The compiler splits functions whose saved registers vary into several `RUNTIME_FUNCTION` entries; all
+but the first have `UNW_FLAG_CHAININFO` in their unwind info. "The function that contains this
+string" found by the exception directory alone was the tail of `LibComm::Init`, which held one of its
+two classifier calls: the count matched on all eight builds, and the wrong call was patched. Join
+chained entries before counting anything (`core::battle_sites::Functions::read`).
+
+## The battle's play sequence is another class with other offsets (2026-12-23)
+
+`MatchingDancePlaySequence` (canonical scene 52) keeps its song basename at `+0x98`, not `+0xA0`, and
+numbers its steps differently (9 = play start, 11 = in song). `song_reset::dps_step()` never answers for
+it, on purpose: its callers write into the sequence. For reading use `song_reset::play_step()` and
+`basename_of()`. A `std::string` read at the wrong offset can pass for one with a heap pointer.
+
+## `DDR_DISABLE_AUTOPLAY_MARK=1` makes a cabinet battle only in a room (2026-12-23)
+
+It allows autoplay in battle, so the public queue is closed to it: without a ROOM CODE the BATTLE row
+stays dark. One WARN at boot says so.

@@ -4414,6 +4414,7 @@ impl SignatureStore {
         // Sweep coverage for the song-limit byte patches (the mod scans the
         // same specs itself, earlier than this store exists).
         self.derive_song_limit_sites();
+        self.derive_battle_sites();
         // Identity gate of a plain entry AOB (no cross-signature inputs).
         self.derive_build_ssq_path_v2();
         // Touch controls' UI-tree anchors (plain AOBs + RTTI; no inputs).
@@ -4610,6 +4611,39 @@ impl SignatureStore {
             NAME,
             site as usize - entry as usize
         );
+    }
+
+    /// Publish `core::battle_sites` (`battle_*`): the cabinet gate's calls, the
+    /// matching search and the import slots. As with the song-limit sites, the
+    /// consumer (`services::battle_net`) finds them itself at `ea3_boot`; they
+    /// are here for the offline sweep.
+    fn derive_battle_sites(&mut self) {
+        use crate::core::battle_sites as sites;
+        let found = match unsafe { sites::find(self.base, self.size) } {
+            Ok(found) => found,
+            Err(reason) => {
+                // Expected once `services::battle_net` has redirected the calls
+                // (at `ea3_boot`): the classifier then has none left in them.
+                log_info!("  [ ] battle sites -- {}", reason);
+                return;
+            }
+        };
+        let mut publish = |name: String, address: *const u8| {
+            log_info!(
+                "  [+] {} @ +0x{:X}",
+                name,
+                address as usize - self.base as usize
+            );
+            self.resolved.insert(name, address);
+        };
+        publish("battle_cabinet_classifier".into(), found.classifier);
+        for (i, call) in found.gate_calls.iter().enumerate() {
+            publish(format!("battle_gate_call_{i}"), *call);
+        }
+        publish("battle_wait_search".into(), found.wait_search);
+        for ((_, _, name), slot) in sites::IMPORTS.iter().zip(&found.slots) {
+            publish(format!("battle_slot_{name}"), *slot);
+        }
     }
 
     /// Publish every `core::song_limit_sites` family as resolved addresses
@@ -15362,6 +15396,14 @@ impl SignatureStore {
             .insert("dance_play_sequence_vtable".into(), vtable);
         let offset = unsafe { vtable.offset_from(self.base) as usize };
         log_info!("  [+] dance_play_sequence_vtable (RTTI) @ +0x{:X}", offset);
+        // Its counterpart in a two-cabinet battle.
+        let name = "matching_dance_play_sequence_vtable";
+        let rtti_name = ".?AVMatchingDancePlaySequence@dance@sequence@@";
+        if let Some(vtable) = self.find_vtable_by_rtti(rtti_name, name) {
+            let offset = vtable as usize - self.base as usize;
+            log_info!("  [+] {} (RTTI) @ +0x{:X}", name, offset);
+            self.resolved.insert(name.into(), vtable);
+        }
     }
 
     /// Find the `sequence::dance::SceneManageActor` and

@@ -38,7 +38,7 @@ use crate::core::arc as arcfile;
 use crate::services::movie_policy::{self, MovieSuppressor};
 use crate::services::scene3d::{arc_set, frame_board, scene_graph};
 use crate::services::{game_audio, ready_hold, song_reset, stage_records, widget_renderer};
-use crate::types::scenes::scene;
+use crate::types::scenes::{normal_equivalent, scene};
 use crate::{log_info, log_warn};
 
 use super::background_hide;
@@ -449,7 +449,7 @@ fn tempo_options() -> TempoOptions {
 
 fn in_song_window(s: i32) -> bool {
     matches!(
-        s,
+        normal_equivalent(s),
         scene::SONG_TO_STAGE_INTERSTITIAL | scene::STAGE_INDICATOR | scene::GAMEPLAY
     )
 }
@@ -1255,7 +1255,7 @@ fn drive_live(w: &mut Window) {
     // whose scenes 26/27 took under a frame). FR-9 = the bit ∧ a
     // vtable-verified DancePlaySequence at/after the step that sets it.
     let graph_enabled = scene_graph::graph_stats().map_or(false, |g| g.enabled)
-        && matches!(song_reset::dps_step(), Some(s) if s >= song_reset::DPS_STEP_GRAPH_ENABLE);
+        && matches!(song_reset::play_step(), Some(s) if s >= song_reset::DPS_STEP_GRAPH_ENABLE);
     let anchored = song_reset::first_anchored_frame();
     let count = if anchored {
         song_reset::current_raw_music_count()
@@ -1273,7 +1273,7 @@ fn drive_live(w: &mut Window) {
         w.tail_logged = true;
         log_info!(
             "BackgroundDancers: anchor lost (dps step {:?}) -- dance clock extrapolated from {:?} ms at rate {:.3} (live count now {:?})",
-            song_reset::dps_step(),
+            song_reset::play_step(),
             mc,
             w.clock.rate(),
             song_reset::current_raw_music_count()
@@ -1400,7 +1400,7 @@ fn drive_live(w: &mut Window) {
             "BackgroundDancers: visible -- graph enabled {} ms after request (dance time {:.2} s, dps step {:?}, tempo map {})",
             since_request_ms,
             t,
-            song_reset::dps_step(),
+            song_reset::play_step(),
             if w.tempo.is_some() { "ready" } else { "absent -- real time" }
         );
     }

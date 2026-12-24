@@ -41,7 +41,7 @@ use crate::mods::config::{self, PlayerPerspectiveConfig};
 use crate::mods::mod_trait::{Mod, ModContext};
 use crate::services::custom_options::{self, EnumValue, RegisterSpec};
 use crate::services::{cull_window, render_notes_hook, scene_manager};
-use crate::types::scenes::scene;
+use crate::types::scenes::is_play;
 use crate::{log_info, log_warn};
 
 const MOD_ID: &str = "player-perspective";
@@ -358,7 +358,7 @@ fn clear_latch() {
 // ── Scene latch ─────────────────────────────────────────────────────
 
 fn on_scene_change(prev: i32, next: i32) {
-    if next == scene::GAMEPLAY {
+    if is_play(next) {
         if !MOD_ENABLED.load(Ordering::Acquire) {
             return;
         }
@@ -394,7 +394,7 @@ fn on_scene_change(prev: i32, next: i32) {
                 cull_window::cull_bound()
             );
         }
-    } else if prev == scene::GAMEPLAY {
+    } else if is_play(prev) {
         clear_latch();
         cull_window::clear_distance_contribution();
         pass_rewrite::reset_song_state();

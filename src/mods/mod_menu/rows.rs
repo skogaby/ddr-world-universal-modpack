@@ -7,10 +7,11 @@
 //! model (`super::model`) has its own `RowKind`; `tabs.rs` converts.
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use crate::mods::mod_trait::ModInfo;
 
+use super::digit_entry::{DigitEntry, Key, Outcome};
 use super::{tabs, MOD_MENU_STATE};
 
 pub type ToggleCallback = Arc<dyn Fn(&str, bool) + Send + Sync>;
@@ -215,6 +216,155 @@ pub fn register_action_row(spec: ActionRowSpec) {
         })),
     };
     insert_contributed(row);
+}
+
+/// Called with the new digits (all of them, or none once cleared).
+pub type DigitsCallback = Arc<dyn Fn(&str) + Send + Sync>;
+
+/// Declarative spec for a number typed on the pinpad (see the module
+/// documentation of `mod_menu`).
+pub struct DigitRowSpec {
+    /// Stable row id (distinct from any registry mod id).
+    pub key: String,
+    pub label: String,
+    pub hint: String,
+    pub parent_row_key: Option<String>,
+    pub digits: usize,
+    /// The current value; may be empty.
+    pub initial: String,
+    /// Shown for an empty value.
+    pub empty_text: String,
+    pub on_commit: DigitsCallback,
+}
+
+struct DigitRow {
+    key: String,
+    digits: usize,
+    value: String,
+    empty_text: String,
+    on_commit: DigitsCallback,
+}
+
+impl DigitRow {
+    fn text(&self) -> String {
+        if self.value.is_empty() {
+            self.empty_text.clone()
+        } else {
+            self.value.clone()
+        }
+    }
+}
+
+static DIGIT_ROWS: Mutex<Vec<DigitRow>> = Mutex::new(Vec::new());
+static DIGIT_ENTRY: Mutex<Option<DigitEntry>> = Mutex::new(None);
+
+/// Register a digit row (idempotent by key, like the other kinds).
+pub fn register_digit_row(spec: DigitRowSpec) {
+    let row = DigitRow {
+        key: spec.key.clone(),
+        digits: spec.digits,
+        value: spec.initial,
+        empty_text: spec.empty_text,
+        on_commit: spec.on_commit,
+    };
+    let text = row.text();
+    let Ok(mut rows) = DIGIT_ROWS.lock() else {
+        return;
+    };
+    rows.retain(|r| r.key != row.key);
+    rows.push(row);
+    drop(rows);
+    let key = spec.key.clone();
+    register_action_row(ActionRowSpec {
+        key: spec.key,
+        label: spec.label,
+        hint: spec.hint,
+        parent_row_key: spec.parent_row_key,
+        text,
+        visible_if: None,
+        on_activate: Arc::new(move || begin_digit_entry(&key)),
+    });
+}
+
+fn begin_digit_entry(key: &str) {
+    let digits = DIGIT_ROWS
+        .lock()
+        .ok()
+        .and_then(|rows| rows.iter().find(|r| r.key == key).map(|r| r.digits));
+    let Some(digits) = digits else {
+        return;
+    };
+    let entry = DigitEntry::new(key.to_owned(), digits);
+    let text = entry.text();
+    if let Ok(mut active) = DIGIT_ENTRY.lock() {
+        *active = Some(entry);
+    }
+    show_action_text(key, text);
+}
+
+/// A key for the active entry. `false` when there is none, or when the key ends
+/// it and still has its usual meaning.
+pub(super) fn digit_entry_key(key: Key) -> bool {
+    let Ok(mut active) = DIGIT_ENTRY.lock() else {
+        return false;
+    };
+    let Some(entry) = active.as_mut() else {
+        return false;
+    };
+    let row_key = entry.key.clone();
+    let outcome = entry.press(key);
+    let typed = entry.text();
+    if outcome != Outcome::Typing {
+        *active = None;
+    }
+    drop(active);
+
+    let mut commit = None;
+    let text = match outcome {
+        Outcome::Typing => Some(typed),
+        Outcome::Cancelled => stored_digits(&row_key),
+        Outcome::Done(value) => DIGIT_ROWS.lock().ok().and_then(|mut rows| {
+            let row = rows.iter_mut().find(|r| r.key == row_key)?;
+            row.value = value.clone();
+            commit = Some((row.on_commit.clone(), value));
+            Some(row.text())
+        }),
+    };
+    if let Some((on_commit, value)) = commit {
+        on_commit(&value);
+    }
+    if let Some(text) = text {
+        show_action_text(&row_key, text);
+    }
+    key != Key::Leave
+}
+
+/// The menu closes: an entry in progress is forgotten.
+pub(super) fn cancel_digit_entry(state: &mut super::ModMenuState) {
+    let Some(entry) = DIGIT_ENTRY.lock().ok().and_then(|mut active| active.take()) else {
+        return;
+    };
+    if let Some(text) = stored_digits(&entry.key) {
+        set_action_text(state, &entry.key, text);
+    }
+}
+
+fn stored_digits(key: &str) -> Option<String> {
+    let rows = DIGIT_ROWS.lock().ok()?;
+    rows.iter().find(|r| r.key == key).map(DigitRow::text)
+}
+
+fn set_action_text(state: &mut super::ModMenuState, key: &str, text: String) {
+    if let Some(row) = state.contributed_rows.iter_mut().find(|r| r.key == key) {
+        row.kind = RowKind::Action { text };
+    }
+}
+
+fn show_action_text(key: &str, text: String) {
+    if let Ok(mut state) = MOD_MENU_STATE.lock() {
+        set_action_text(&mut state, key, text);
+    }
+    tabs::rebuild_and_refresh();
 }
 
 fn insert_contributed(row: MenuRow) {

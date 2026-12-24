@@ -1,14 +1,14 @@
-# In-Shop Battle (BPL Battle Mode) — How It Works, and Internet Matchmaking
+# In-Shop Battle (BPL Battle Mode) — How It Works, and Online Battle
 
 How DDR World's two-cabinet "in-shop battle" works end to end: what turns it on, how cabinets
 find each other, what they say to each other, what the server has to do, and how scores are
-saved. Then a design for internet matchmaking through bemanibuddy that needs no VPN and no port
-forwarding.
+saved. §9 is how the modpack's Online Battle carries it over the internet.
 
 **Status.** Read from the source of the decompilation (`dance-dance-decompiled-world-v2`, which
 rebuilds the 20261124 `gamemdx.dll`, `ess.dll`, `arkmdx*.dll` and `libavs-win64-ea3.dll`
-byte for byte, so a call missing from it is missing from the game). Nothing here has been tried
-on cabinets yet. Section 9 is a design, not an implementation.
+byte for byte, so a call missing from it is missing from the game). On 2026-12-23 whole battles
+were played on 20260915, between two games and against a fake cabinet, over §9's virtual network.
+The game's own LAN transport hasn't been tried.
 
 **Conventions.**
 - `gamemdx.dll` addresses are file-relative to `0x180000000` on **20261124**. Other modules are
@@ -51,14 +51,10 @@ Appendix A keeps its server-protocol notes. **Companion:** `docs/in_shop_battle_
   saved.
 - **Saves are normal.** Each cabinet saves its own players through the usual per-stage
   `playerdata_save`, with `battle_mode` = 1/2/3 (single/double/DUO).
-- **bemanibuddy today:** it already answers `mergeddata_load`, but its `EVENTS` list lacks `97`,
-  so battle never appears. Adding `"97,9999,0,0,0,0,0"` is the only blocker for LAN battle
-  (§8).
+- **bemani-buddy** sends event 97 and answers `mergeddata_load` for all four players (§8).
 - **Internet play:** because the protocol is only start-time sync plus scores, it tolerates
-  internet delay. A relay in bemanibuddy (both cabinets connect *out* to it) removes the need for
-  port forwarding. The modpack swaps LAN discovery for a fake partner, sets LEFT/RIGHT from a
-  server queue, and carries LibComm's messages over the relay. The game's own battle code does
-  everything else (§9).
+  internet delay. The modpack replaces the network below LibComm, and bemani-buddy matches and
+  relays (§9). The game's own battle code does everything else.
 
 ---
 
@@ -117,8 +113,10 @@ Machine type 4 is the gold cabinet. It's checked in three places:
    `THIS MACHINE IS NOT AUTHORIZED. kind=%d`.
 
 `combined_mode` 6–8 also changes cabinet lights, the wave bank, some layouts and course data, so
-**don't fake `combined_mode` globally**. To run battle on another cabinet type, patch those
-three sites.
+**don't fake `combined_mode` globally**. To run battle on another cabinet type, redirect the calls
+in those three functions: 3, 3 and **2**. `lib_comm_init` calls it once to decide and once for the
+log line, and the compiler split that function into chained unwind entries, so a search within the
+entry that holds the string finds only the second.
 
 Where the types come from:
 - **With the real I/O board (`MdxHWIO`):** the board reports them.
@@ -391,10 +389,11 @@ Three errors fail the search (result 3). The screen's quit flag cancels it (resu
 ### 5.8 Results (`ResultSequence::onUpdate`, `0x1800bbf10`)
 
 1. Each entered player is saved as usual (`SavePlayerDataActor`, §7.3).
-2. `start_reconnect(stage, records)` (`0x1801be530`) **rebuilds the TCP link**: the host
-   accepts again and the guest connects again (`network_manager_wait_reconnect`,
-   `0x1801c34d0`). The stage results are then swapped. Banners: `matching_reconnect_usr` →
-   `matching_success_usr` / `matching_fail_usr`.
+2. **Only if the playing sync failed or was cancelled,** `start_reconnect(stage, records)`
+   (`0x1801be530`) rebuilds the TCP link: the host accepts again and the guest connects again
+   (`network_manager_wait_reconnect`, `0x1801c34d0`), and the stage results are swapped. Banners:
+   `matching_reconnect_usr` → `matching_success_usr` / `matching_fail_usr`. Don't count on it: with
+   the opponent back after a connection lost during a song, one live run showed no attempt at all.
 3. After 5 s, if that worked, each local player gets `battle_rank` (`0x1801be860`):
    - ranks are by EX score among all players whose records arrived; ties share a rank;
    - if any record is missing, the rank is -1 and none is shown;
@@ -542,200 +541,45 @@ Response:
 
 ---
 
-## 8. bemanibuddy today
+## 8. bemani-buddy
 
-| Item | Where | State | Needed for LAN battle? |
-|---|---|---|---|
-| Battle switch | `EVENTS` in `crates/game-server/src/handlers/ddr_world/playdata.rs` | `97` missing | **Yes**: add `"97,9999,0,0,0,0,0"` (covers both `playerdata_load` paths and `build_mergeddata_events`). Consider a per-shop setting; `98` is the off switch |
-| `mergeddata_load` | `handle_mergeddata_load`, same file | Returns `result 0` | Works. Improvements: use every `ddrcode` in `player_list`, not just the first; pick a session league class (lowest or highest of the players); `is_exists_subscribed_user` = any player subscribed (now hard-coded `true`). Its doc comment ("called between songs") is wrong: it's battle-only, which fits `doc/world_league.md` §8 never seeing it in packet logs |
-| `playerdata_save` `battle_mode` | save handler | Not read | Optional: store it to tag battle plays |
+- `playerdata_load` and `mergeddata_load` carry event 97 when `[ddr_world.battle]` is enabled, 98
+  otherwise.
+- `mergeddata_load` looks at every positive `ddrcode`: the league class is the highest found.
+- `/battle/v1` is the WebSocket for online battle (`crates/game-server/src/battle/`; wire format in
+  `crates/battle-protocol`; `crates/battle-sim` is a fake cabinet to test against).
 
 ---
 
-## 9. Internet matchmaking without VPN or port forwarding
+## 9. Online battle
 
-### 9.1 Why LAN battle stops at the subnet
+Design and decisions: `.agents/planning/2026-12-23-online-battle/`. Code:
+`src/services/battle_net/`, `src/mods/online_battle/`.
 
-| What | Why it fails across the internet |
-|---|---|
-| Discovery | Subnet broadcast (find-circle) doesn't cross routers |
-| Pairing | Fixed by operator group/side; no notion of "anyone available" |
-| TCP | The host must **accept** an incoming connection: blocked by NAT unless port 5700 is forwarded |
-| UDP | Sent straight to the partner's IP; blocked by NAT |
-| Addresses | The host sends its own **LAN** IP in `PlayerInfoNotice` |
-
-**Zero-code option (useful to test latency first):** put both cabinets on one virtual layer-2
-network that carries broadcasts (ZeroTier, or WireGuard plus a bridge; Tailscale doesn't carry
-broadcasts) and set group/side as on a LAN. Every LAN requirement in §3 still applies.
-
-### 9.2 How a relay removes port forwarding
-
-A home router lets a machine connect **out** and lets replies come back. It blocks connections
-that start outside. Port forwarding is needed only when something outside must connect in.
-With a relay:
-
-1. Both cabinets connect **out** to bemanibuddy, each with a session token from matchmaking.
-   bemanibuddy already has to be reachable for e-amusement.
-2. bemanibuddy pairs the two connections by token and copies messages between them.
-
-Neither cabinet ever accepts a connection from the internet. It's the same trick as the TURN
-relays used by video calls. The cost is one extra hop of delay and a little server bandwidth
-(≈2–4 KB/s per cabinet during a song, §6.3).
-
-### 9.3 Why the battle protocol survives the internet
-
-- **Judging stays local.** Only the start time and scores cross the network. Lag shows as late
-  opponent scores, not as missed steps.
-- **Generous timeouts:** retries every 1–2 s, a 10 s accept cycle, a 30 s guest connect
-  timeout, a 60 s matching screen, a 15 s result reconnect.
-- **Start sync measures delay.** The host starts 3.1 s ahead and the guest corrects by half the
-  measured delay. Over a relay both directions take the same path, so the estimate should hold.
-  Jitter only makes the songs start tens of milliseconds apart, which doesn't affect judging.
-- **Late or lost score packets are harmless** (highest value wins), so the UDP messages can
-  travel over the same TCP link as everything else.
-
-This is from reading the code. Measuring it (zero-code option or phase 2 in §9.8) comes first.
-
-### 9.4 Architecture
-
-```
- Cabinet A (modpack)                    bemanibuddy                     Cabinet B (modpack)
- ───────────────────                    ───────────                     ───────────────────
- matching screen opens ──POST queue──►  FIFO by style+date(+group)
-                       ◄── role=host,   token T                ◄──POST queue── matching screen opens
-                           token T        pairs A and B        ──► role=guest, token T
- relay link (out) ═══════ hello T ═══►  relay session T  ◄═══ hello T ════════ relay link (out)
- LibComm hooks:                          forwards frames              LibComm hooks:
-   accept/send/poll  ◄═══ TCP/UDP frames ═══════════════════════════►  connect/send/poll
- stock battle code runs unchanged on both sides (search, songs, sync, results)
-```
-
-Pairing can work either way. Neither needs a new game screen.
-- **Fixed pairs (web UI):** bemanibuddy assigns group and side per machine, like the test menu
-  but remote. The queue only joins the two machines of a pair.
-- **FIFO queue:** the first cabinet waiting with a given style (+ build date, + song set, §9.6)
-  becomes host; the next becomes guest. bemaniutils' MGA `matching_request` (0 = host,
-  1 = guest) is a working template.
-
-### 9.5 bemanibuddy work
-
-1. **The battle switch** (§8). Online play needs the same event 97.
-2. **Queue endpoint** (plain HTTP/JSON on the existing axum server; only the modpack calls it):
-   - `POST /battle/queue {pcbid, style, build_date, song_set, players[]}` →
-     `{role: host|guest, token, expires_in}`.
-     - Answer at once; the role is needed within ~1 s (§9.6 step 3).
-     - A host entry lives for the matching screen's 60 s. A guest is matched to the oldest live
-       host with the same keys.
-   - `DELETE /battle/queue/{token}` when the matching screen ends without a match (the server
-     also expires entries).
-   - Optional `GET /battle/status` (anyone waiting?), so the modpack can show the BATTLE row only
-     when a match is likely.
-3. **Relay endpoint**: a WebSocket route on the same server (axum `ws`), so it works wherever
-   e-amusement already works (`wss` when served over TLS).
-   - Each cabinet opens one link with `hello {token, protocol version, modpack version}`.
-   - The relay pairs the two links of a token and forwards frames. It never opens connections
-     on anyone's behalf.
-   - Frame: `u8 kind` (0 control, 1 TCP message, 2 UDP message), `u32 type`, `u16 length`,
-     payload (≤ 1 KB).
-   - Control messages: `peer_joined`, `peer_left`, `tcp_open`, `tcp_close`, `ping`.
-   - Limits: one link per side, frame size and rate caps, idle timeout, session end on either
-     side leaving or after the two stages.
-   - Security: the token comes only from the queue reply and works for that one session, so the
-     relay can't be used as an open proxy.
-4. **`mergeddata_load` for a whole room** (§8). Both cabinets send all four codes, so both get
-   the same answer.
-5. **Optional:** store `battle_mode`; a web UI for enabling online battle per shop/machine and
-   for fixed pairs.
-
-### 9.6 Modpack work
-
-1. **Cabinet gate.** Either run as a gold cabinet, or patch the three sites in §3.1
-   (`mdx_network_init` argument, the beacon writes in `ArkActor::onUpdate`, `lib_comm_init`).
-2. **Online mode settings.** A cabinet-wide setting (mod menu / `mod-config.json`). When on:
-   - the modpack sets group and side itself through the game's `set_locked_name_parts`. It
-     overrides the test menu until the next ark mode change, which is the only time the game
-     re-reads it;
-   - real LAN partners are ignored, so a nearby cabinet can't mix in.
-3. **Role from the queue.**
-   - When the matching screen starts (flow 45; scene callbacks fire before it's built), call
-     `POST /battle/queue`.
-   - Set side = LEFT for host, RIGHT for guest **before** `wait_local_matching_search` reads it
-     (its third step, about a second in). If the reply is late, hold the search there: return
-     "in progress" from a `wait_local_matching_search` hook until the role is known, bounded by
-     the 60 s countdown.
-   - Cancel the queue entry if the screen ends without a match (the game's failure paths in
-     §5.4).
-4. **A fake partner.** The BATTLE row needs a visible partner before any match exists, and the
-   matching screen aborts as soon as the list is empty. So while online mode is on (or while
-   `/battle/status` says someone is waiting), append one entry to the partner list:
-   - **a copy of this cabinet's own beacon block with the side flipped**, plus a placeholder
-     non-zero address and its own soft ID;
-   - that copy automatically has ark mode 3, the same group, the opposite side, the switch,
-     **the same style and the same flow state**, which is exactly what the guest's connect scan
-     needs (§4.3) on every build;
-   - where to add it: after the stock `collect_fpv1_entries` (anchor: the
-     `{MDX,TDX}:*:*:*:=%s:FPV1` string). It reruns on every own-beacon write (every scene
-     change) and every find-circle round. The vector is reserved to 16 entries at init, so
-     appending under capacity needs no allocation. Hooking the readers
-     (`copy_locked_list`, the "partner visible" check) works too.
-5. **Transport through the relay.** Hook LibComm at message level, so no socket behaviour needs
-   imitating. All of these have unique log-string anchors (§11):
-
-| Function | Online behaviour |
-|---|---|
-| `tcpcomm_connect` (`0x1801c6b40`) | Ignore the address; send `tcp_open`; return a virtual connection id (outside the game's 1–32) |
-| `tcpcomm_get_connect_status` (`0x1801c6c50`) | 1 once the relay confirms the partner side is open, 2 if the partner left |
-| `tcpcomm_accept` (`0x1801c6ef0`) | Return a virtual id (and a placeholder IP) once the partner's `tcp_open` has arrived |
-| `tcpcomm_is_active_connection` (`0x1801c74e0`) | Virtual link open and relay up |
-| `tcpcomm_send` (`0x1801c7710`) | Send `{1, type, payload}` |
-| `tcpcomm_close` (`0x1801c7240`) | Send `tcp_close`; free the virtual id |
-| `tcpcomm_polling` (`0x1801c6310`) | Run the original, then deliver each received TCP frame to the game's handler for its type, with the virtual id |
-| `udpcomm_send_to` (`0x1801c85f0`) | Ignore the address; send `{2, type, payload}` |
-| `udp_comm_polling` (`0x1801c8790`) | Run the original, then deliver UDP frames to the game's handlers (they ignore the address) |
-| `tcp_comm_regist_recv_func` (`0x1801c7560`), `udp_comm_regist_recv_func` (`0x1801c8a80`) | Record the handler for each type at registration |
-
-   - **Connection lifecycle matters.** The game closes and reopens its TCP link: on every 10 s
-     host accept cycle, on errors, and on every result screen (§5.8). So the relay carries
-     open/close as well as data, and the relay link itself stays up for the whole session.
-   - **Pointing hooks at `avs_net_*` instead** is possible (stable export names), but means
-     imitating non-blocking `listen`/`accept`/`connect`/`poll`/`get_peername` and filtering out
-     the e-amusement and find-circle sockets.
-6. **Song compatibility.**
-   - Only the music id crosses the wire, and the play scene dereferences the song record
-     without a null check (`transition_sequence_create_next_sequence`, flow 50). A song the
-     other cabinet lacks will probably crash it.
-   - The same build date isn't enough when either side runs StepMania packs, the song-limit
-     expansion or a different `musicdb.xml`. So include a song-set fingerprint in the queue key,
-     or limit battle picks to songs both sides have (stock is simplest).
-7. **Ending.** Close the relay link when the network manager terminates
-   (`network_manager_on_terminate`, `0x1801bdd50`) or the game reaches the normal end of game.
-8. **Rules.** Outcome-altering mods (`score_guard` taints) can change a player's numbers on one
-   side. If that matters, exchange a rules flag in the relay `hello` and refuse mismatches.
-
-### 9.7 Limits that stay
-
-- Two cabinets per match (up to four players), LEFT always hosts, two stages, and the same
-  style on both sides. The battle code holds exactly two cabinet tables.
-- Both cabinets need a modpack that speaks the same relay protocol version.
-- The battle switch and `mergeddata_load` still come from the server.
-
-### 9.8 Suggested order and checks
-
-| Phase | Change | Check (spice2x `log.txt`) |
-|---|---|---|
-| 1 | bemanibuddy sends event 97; two LAN cabinets | `PAIRING: OK` on the title; LOCAL MATCHING shows AVAILABLE; `ReceiveMatchingSearchFinishNotice OK!`; `EssCallAndWaitBase3MergedDataLoad::wait() : Success.`; a full two-stage battle |
-| 2 | Same two cabinets over a broadcast-capable VPN between sites | Start-sync log lines (`E_SUBSTEP_MUSIC_START_SYNC_HOST_NOTICE start`, the guest's `estimate_host_current_clock`); how far apart the songs start; result reconnect success rate |
-| 3 | Queue + fake partner (still LAN transport) | Roles assigned from the queue; the BATTLE row lights with no real partner; matching completes |
-| 4 | Relay transport | Same as phase 1 across two networks with no forwarding; reconnect on every result screen; clean teardown on timeout and quit |
-
-### 9.9 Open questions
-
-- Start-sync accuracy on real internet links (phase 2 answers it).
-- Whether the gold-cabinet patches have side effects outside battle (lights/audio use
-  `combined_mode`, which stays untouched).
-- How the server should pick the session league class and subscriber flag for mixed players.
-- Behaviour when one side disconnects mid-song. The game's own failure paths should cover it,
-  but it's untested.
+- **Where it cuts in.** `gamemdx`'s import slots for 14 socket functions and 10 find-circle
+  functions (§6.4, §4.1; imported by ordinal, the same on every build). LibComm and the matching code
+  run unmodified. Hooking LibComm's own functions wouldn't do: its liveness check is inlined into the
+  callers. The slots carry nothing else, since e-amusement and find-circle traffic is made inside
+  `libavs-win64-ea3.dll`.
+- **Discovery** is one virtual node: this cabinet's own beacon with the side flipped, so that ark
+  mode, group, switch and flow state are right on every build. Before pairing its style is "none"
+  (the BATTLE row lights, nobody connects). No node at all ends the matching screen, which is how
+  cancelling works. The game registers a callback for changes; it must not be called from within
+  `write_data`, where the game holds the lock it takes.
+- **The side.** The search publishes its style in its second step and reads its side in the third,
+  for good. A detour on `wait_local_matching_search` starts the server's search between the two and
+  holds the game until the role is known.
+- **Addresses.** The guest finds itself in the host's notice by comparing addresses, so the host's
+  `accept` must report the address that the guest's `avs_net_ctrl(0)` returned. Both are made up.
+- **Connections** have to be made at once: the game allows 300 *frames*.
+- **Streams outlive a lost link.** Their frames are counted, and what was on the way is sent again
+  once the link is back. The game is silent on TCP during a song, so it doesn't notice.
+- **Unknown songs.** Only the code crosses the wire, and the play scene doesn't check the song record
+  for null. Songs that aren't common to both (code and basename) leave the wheel, and a pick that
+  names one anyway breaks the connection instead of being delivered.
+- **Limits that stay:** two cabinets, two songs, the same style and build date on both sides.
+- **Start difference:** the guest compensates half of the measured round trip. Against the simulator
+  the songs started about 30 ms apart as it measures it, on a local link as with 60 ms of delay.
 
 ---
 

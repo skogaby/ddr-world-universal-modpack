@@ -77,6 +77,8 @@ const DPS_STEP_IN_SONG: i32 = 7;
 /// cap +0x18) and the variant-suffix string right after it. Their
 /// concatenation is the bank name DPS state 4 plays (slot 5).
 const DPS_BASENAME_OFFSET: usize = 0xA0;
+/// `MatchingDancePlaySequence` keeps no stage counters before it.
+const BATTLE_DPS_BASENAME_OFFSET: usize = 0x98;
 const DPS_SUFFIX_OFFSET: usize = 0xC8;
 /// The song cue handle (i32) DPS state 4 stores and states 8/leave stop.
 const DPS_CUE_HANDLE_OFFSET: usize = 0x128;
@@ -440,6 +442,9 @@ static GAMEPLAY_ACTOR_VTABLE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut(
 /// `sequence::dance::DancePlaySequence`'s vtable (RTTI, optional) — the
 /// identity gate of [`dps_step`]. Resolved independently of the reset's own
 /// requirements so the step gate works even when the reset service does not.
+/// `MatchingDancePlaySequence`: the battle's. Its steps and basename are
+/// elsewhere; see [`play_step`].
+static BATTLE_DPS_VTABLE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 static DPS_VTABLE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
 /// Percent-family gauge vtables WITHOUT run state beyond the shared
 /// base-class block (Normal, Immortal).
@@ -606,6 +611,9 @@ pub fn init(signatures: &SignatureStore) -> bool {
         None => log_warn!(
             "SongReset: dance_play_sequence_vtable unresolved -- dps_step() unavailable (DPS-step-gated features stay off)"
         ),
+    }
+    if let Some(addr) = signatures.get_address("matching_dance_play_sequence_vtable") {
+        BATTLE_DPS_VTABLE.store(addr as *mut u8, Ordering::Release);
     }
     let required: [(&str, &AtomicPtr<u8>); 6] = [
         ("song_play_by_bank", &SONG_PLAY),
@@ -1247,7 +1255,12 @@ pub fn first_anchored_frame() -> bool {
         return false;
     };
     unsafe {
-        if read_step(dps, DPS_STEP_BASE, DPS_STEP_INDEX) != Some(DPS_STEP_IN_SONG) {
+        let step = if is_battle_dps(dps) {
+            play_step()
+        } else {
+            read_step(dps, DPS_STEP_BASE, DPS_STEP_INDEX)
+        };
+        if step != Some(DPS_STEP_IN_SONG) {
             return false;
         }
     }
@@ -1488,23 +1501,69 @@ pub(crate) fn dps_step() -> Option<i32> {
 /// song-start edge; the `sg_enable_bit_site` signature).
 pub(crate) const DPS_STEP_GRAPH_ENABLE: i32 = 5;
 
+fn is_battle_dps(dps: *const u8) -> bool {
+    let vt = BATTLE_DPS_VTABLE.load(Ordering::Acquire);
+    !vt.is_null() && unsafe { memory::read_ptr(dps) } == vt
+}
+
+/// [`dps_step`], but also for a two-cabinet battle's `MatchingDancePlaySequence`,
+/// whose steps are given as their counterparts here. For what follows the song;
+/// what writes into the sequence asks [`dps_step`], which never answers in battle.
+pub(crate) fn play_step() -> Option<i32> {
+    if let Some(step) = dps_step() {
+        return Some(step);
+    }
+    let dps = live_dps()?;
+    if !is_battle_dps(dps) {
+        return None;
+    }
+    // Its own order: 0 start, 1 chart, 2 actors, 3 scene, 4 ready, 5-6 sound,
+    // 7-8 start sync, 9 play start (enables the graph), 10 zero, 11 in song, then
+    // results.
+    match unsafe { read_step(dps, DPS_STEP_BASE, DPS_STEP_INDEX) }? {
+        step @ 0..=4 => Some((step - 1).max(0)),
+        5..=8 => Some(4),
+        // The bit is set as the step ends.
+        9 => Some(4),
+        10 => Some(6),
+        11 => Some(DPS_STEP_IN_SONG),
+        12 => Some(8),
+        13..=31 => Some(9),
+        _ => None,
+    }
+}
+
+/// The basename of the song that a play sequence plays, normal or battle.
+///
+/// # Safety
+/// `dps` must be a live play sequence.
+pub(crate) unsafe fn basename_of(dps: *const u8) -> Option<String> {
+    let offset = if is_battle_dps(dps) {
+        BATTLE_DPS_BASENAME_OFFSET
+    } else {
+        DPS_BASENAME_OFFSET
+    };
+    if !memory::is_readable(dps, offset + 0x20) {
+        return None;
+    }
+    let bytes = read_msvc_string(dps.add(offset))?;
+    if bytes.is_empty() || bytes.len() > 32 || !bytes.iter().all(|b| b.is_ascii_graphic()) {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&bytes).into_owned())
+}
+
 /// The live DancePlaySequence's song BASENAME (the SSQ / dance-bank stem,
 /// e.g. `dind2`; the audio variant suffix at `+0xC8` is NOT appended) and
-/// the DPS pointer it was read from — `None` unless [`dps_step`] answers
+/// the DPS pointer it was read from — `None` unless [`play_step`] answers
 /// (vtable-verified DPS) or the string is unreadable / not ASCII. Callers
 /// key per-song caches on the pointer to notice a fresh DPS (finish-path
 /// quick restart, course stage) with the same or a different basename.
 pub(crate) fn live_dps_basename() -> Option<(usize, String)> {
-    dps_step()?;
+    play_step()?;
     let dps = live_dps()?;
-    if !memory::is_readable(dps as *const u8, DPS_BASENAME_OFFSET + 0x20) {
-        return None;
-    }
-    let bytes = unsafe { read_msvc_string(dps.add(DPS_BASENAME_OFFSET)) }?;
-    if bytes.is_empty() || bytes.len() > 32 || !bytes.iter().all(|b| b.is_ascii_graphic()) {
-        return None;
-    }
-    Some((dps as usize, String::from_utf8_lossy(&bytes).into_owned()))
+    let basename = unsafe { basename_of(dps) }?;
+    Some((dps as usize, basename))
 }
 
 /// Every GamePlayActor child of `dps` (vtable match).

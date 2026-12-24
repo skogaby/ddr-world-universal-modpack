@@ -969,6 +969,11 @@ pub struct ConfigFile {
     /// DLL-WRITTEN (GLOBAL SETTINGS rows; the whole section on each edit).
     #[serde(default)]
     pub touch_controls: Option<serde_json::Value>,
+    /// `online_battle` — the `online-battle` mod. Kept raw: parsed by
+    /// `mods::online_battle::settings`. DLL-WRITTEN (GLOBAL SETTINGS rows; the
+    /// whole section on each edit).
+    #[serde(default)]
+    pub online_battle: Option<serde_json::Value>,
 }
 
 /// Initialize the config store. Call once, early in init sequence.
@@ -1013,6 +1018,7 @@ pub fn init() {
                     ddr_selection: None,
                     stepmania_packs: None,
                     touch_controls: None,
+                    online_battle: None,
                 }
             }
         },
@@ -1046,6 +1052,7 @@ pub fn init() {
                 ddr_selection: None,
                 stepmania_packs: None,
                 touch_controls: None,
+                online_battle: None,
             }
         }
     };

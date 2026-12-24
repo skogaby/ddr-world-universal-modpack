@@ -53,7 +53,7 @@ use crate::services::custom_options::LoadSource;
 use crate::services::scene_manager;
 use crate::services::score_guard;
 use crate::services::stage_records;
-use crate::types::scenes::scene;
+use crate::types::scenes::{is_song_select, scene};
 use crate::{log_debug, log_error, log_info, log_warn};
 
 // ── FFI types ───────────────────────────────────────────────────────
@@ -424,7 +424,7 @@ fn register_pending_load_drain() {
         return;
     }
     scene_manager::on_scene_change(Box::new(|_prev, next| {
-        if next == scene::SONG_SELECT {
+        if is_song_select(next) {
             apply_pending_card_in_resets();
             apply_pending_loads();
             apply_pending_string_loads();

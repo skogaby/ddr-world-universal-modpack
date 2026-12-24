@@ -13,6 +13,7 @@ pub mod ap2;
 pub mod arc;
 pub mod art;
 pub mod audio;
+pub mod battle_sites;
 pub mod crash_handler;
 pub mod deferred_work;
 pub mod entry_steps;

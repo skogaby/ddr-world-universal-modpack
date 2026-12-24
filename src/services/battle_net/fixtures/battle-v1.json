@@ -1,0 +1,151 @@
+{
+  "client": [
+    {
+      "dev_autoplay": false,
+      "modpack_version": "1.2.3",
+      "pcbid": "01201000000000000001",
+      "protocol": 1,
+      "room": "",
+      "soft_id": "MDX:J:F:M:2026091500",
+      "type": "hello"
+    },
+    {
+      "songs": [
+        [
+          38903,
+          3735928559
+        ],
+        [
+          1,
+          0
+        ]
+      ],
+      "type": "songs"
+    },
+    {
+      "room": "4821",
+      "type": "room"
+    },
+    {
+      "style": 0,
+      "type": "join"
+    },
+    {
+      "role": "guest",
+      "style": 2,
+      "type": "join"
+    },
+    {
+      "type": "leave"
+    },
+    {
+      "match_id": "00112233445566778899aabbccddeeff",
+      "resume_key": "ffeeddccbbaa99887766554433221100",
+      "type": "resume"
+    },
+    {
+      "reason": "total result",
+      "type": "finish"
+    }
+  ],
+  "frames": [
+    {
+      "hex": "010001000a141e28",
+      "name": "open"
+    },
+    {
+      "hex": "02000201616263",
+      "name": "data"
+    },
+    {
+      "hex": "03000100",
+      "name": "close"
+    },
+    {
+      "hex": "0400000000ff",
+      "name": "datagram"
+    },
+    {
+      "hex": "0500000002010000",
+      "name": "resync"
+    }
+  ],
+  "packets": [
+    {
+      "hex": "4d445800000000000044e240ffffffff4e61bc0044414e4345520000000000000d00000000000000ffffffffffffffff0000000000000000000000000000000000000000",
+      "name": "player_info_report"
+    },
+    {
+      "hex": "4d44580009000000001c7e7ef7970000010000002a00000000000000",
+      "name": "song_pick_report"
+    },
+    {
+      "hex": "4d4458000a000000002cd72cf7970000010000002a0000000000000001000000010000002a00000000000000",
+      "name": "song_pick_notice"
+    },
+    {
+      "hex": "4d4458000e0000000088b67a00000000110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000110000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
+      "name": "result_report"
+    },
+    {
+      "hex": "4d44580000000000001c5055000000000100000040420f0000000000",
+      "name": "clock_report"
+    },
+    {
+      "hex": "4d44580002000000001c8bc700000000010000006400000000000000",
+      "name": "score_report"
+    },
+    {
+      "hex": "4d44580003000000002054cc0000000064000000000000005a00000000000000",
+      "name": "score_notice"
+    }
+  ],
+  "server": [
+    {
+      "battle_enabled": true,
+      "heartbeat_s": 5,
+      "type": "welcome"
+    },
+    {
+      "role": "host",
+      "type": "role"
+    },
+    {
+      "match_id": "00112233445566778899aabbccddeeff",
+      "resume_key": "ffeeddccbbaa99887766554433221100",
+      "songs": [
+        [
+          38903,
+          3735928559
+        ]
+      ],
+      "type": "paired"
+    },
+    {
+      "state": "lost",
+      "type": "peer"
+    },
+    {
+      "state": "back",
+      "type": "peer"
+    },
+    {
+      "state": "left",
+      "type": "peer"
+    },
+    {
+      "type": "presence",
+      "waiting": [
+        1,
+        0,
+        2
+      ]
+    },
+    {
+      "code": "protocol_version",
+      "fatal": true,
+      "message": "this server speaks version 1",
+      "type": "error"
+    }
+  ]
+}

@@ -145,6 +145,16 @@ A brand-new judgement tier above Marvelous: steps landed within **±12 ms** earn
 ### Quick Restart, Quick Fail, Quick Logout
 Press **1** mid-song to instantly restart it (optionally with a countdown), **3** to bail out to song select, and triple-press **9** at song select to end your session on the spot. A quick fail skips the results screen and its score isn't submitted; turn off **Skip Results on Fast Exit** (Mods tab) to see the results screen instead, and the play is saved as an ordinary failed score. Combined with **Premium Free** (unlimited stages per credit), your cabinet becomes a practice machine.
 
+### Online Battle — Battle Another Cabinet Over the Internet
+DDR World's in-shop battle lets two cabinets play against each other, but only on the gold cabinet and only when both stand on the same network. Turn on **Online Battle** and it works on **every** cabinet, against anyone on the same server: choose **In-shop battle mode** at mode select, pick SINGLE, DOUBLE or DUO (two against two), and wait for an opponent. It is the game's own battle — each cabinet picks one of the two songs, both start together, live scores and ranks run in the middle, and the results compare at the end. No port forwarding and no VPN: the cabinet needs nothing but its normal connection to the server.
+
+- **Play with a friend:** set the same four-digit **ROOM CODE** on both cabinets (mod menu → `GLOBAL SETTINGS`; press RIGHT and type it on the pinpad). Cabinets in a room meet only each other. Without a code you wait in the public queue, and the title and mode select screens tell you when somebody is waiting.
+- **Changed your mind?** START on the waiting screen cancels, and the credit goes on as a normal game.
+- **Different song lists are fine.** Songs that only one of the two cabinets has are left off the wheel.
+- **Your look comes along:** background dancers, DDR SELECTION, S-Marvelous, playfield styling and your other visual options work during a battle. Whatever would change how a song plays (Autoplay, song speed, training, quick restart, Assist Tick) stays off, timers run, and Premium Free pauses until the battle is over.
+
+The server must support it: bemani-buddy does. Both cabinets need the same game version. The mod is **off by default** and applies at the next launch. **TRANSPORT = LAN** keeps the stock network play between cabinets in one shop and only lifts the gold-cabinet restriction (matching group and side are set in the test menu, as usual).
+
 ### 2-Player BPL Mode
 Playing head-to-head with a friend — or against the [Versus Bot](#versus-bot--play-2-player-against-a-cpu-or-your-target-score)? Turn on **2-Player BPL Mode** and every local 2-player versus song gets the in-shop battle HUD that's normally locked behind two LAN-linked cabinets and a matching session: a score board per player, side-by-side score-ratio gauges, live **1st / 2nd** rank badges that swap the moment the lead changes, and the running point margin between you. Spectators can read who's winning at a glance without squinting at two separate scores. It's the game's own battle UI — same art, same animations — running on ordinary versus play, so it shows whichever score type your cabinet uses (money or EX) and never touches scoring or saves. Solo, doubles and course play are unaffected.
 
@@ -196,6 +206,7 @@ In fullscreen the size must be one your display supports (otherwise the game sta
 | **Per-Song Judgement Offsets** | Per-song, per-player judgement offsets that follow the song wheel; community pre-seed included. |
 | **Quick Restart / Fail** | Pinpad 1 = instant in-place restart (optional countdown); 3 = instant fail to song select. |
 | **Quick Logout** | Triple-9 at song select (or Touch Controls' **End Session** mod-menu row) ends the session through the game's normal logout flow. |
+| **Online Battle** | The game's two-cabinet battle (single, double, 2 vs. 2) on every cabinet, over the internet through a supporting server, with room codes; or on a LAN. Off by default. |
 | **2-Player BPL Mode** | The in-shop battle HUD (per-player score boards, score-ratio gauges, live 1st/2nd rank badges, point margin) in ordinary local 2-player versus play — including versus-bot sessions. Display-only. |
 | **Classic Difficulty Adjustment** | Double-tap pad UP/DOWN at song select to raise/lower difficulty, like every DDR before World. |
 | **Premium Free** | Unlimited stages per credit (per-player toggle). |
@@ -270,6 +281,7 @@ Everything else lives in the single `mod-config.json` in the game folder (includ
 | `stepmania_packs` | StepMania Packs: `exclude_from_all_music` (default `true` — songs only in the STEPMANIA folder), `audio_cache_mb` (converted-bank cache budget, default 1024), `auto_sync` (default `true`), `gimmick_policy` (`hide_chart`), `scroll_gimmicks` (default `true`). The mod toggle applies at the next launch |
 | `non_native_os_support` | Background-movie mode under Wine (`suppress` / `fallback`) |
 | `background_dancers` | Background Dancers: `style` (`random` / `stock` / `lit` / `cel`, or a DDR Universe style: `contrast` / `highlight` / `shadow` / `negative` / `mono` / `sepia` / `outline` / `stencil` / `stencil_rainbow` / `thermo` / `mercury` / `candy` / `bubble` / `crystal` / `xray` — LIGHTING STYLE), `outlines` (SCENE OUTLINES), `bpm_sync` (default `true` — dancers, stage props and camera run at the song's tempo, half a second of choreography per beat, in phase with the chart's beats), `stop_slow` (default `true` — 1/12 speed through a chart STOP, as in DDR A3), `movie_mode` (`off` / `thumbnail` / `stage_screens` / `fullscreen` / `movie_only` — BACKGROUND MOVIES, default `stage_screens`, see above), `custom_content` (default `true` — also load the dancers/stages under `data_mods/custom_models/`, see above) and `big_head` (default `false` — BIG HEAD, every dancer's head at 3×). All seven are also rows under BACKGROUND DANCERS in the mod menu; `style` and `big_head` apply immediately, `outlines` shows or hides the outlines immediately where they were built (and builds them from the next song), `bpm_sync` / `stop_slow` / `movie_mode` apply from the next song, `custom_content` at the next launch. The former `outline_px` / `outline_px_stage` / `outline_style` / `outline_layer_colors` keys are ignored (the outline is Dancing Stage Unleashed's own) |
+| `online_battle` | Online Battle: `transport` (`online` / `lan`, next launch), `room` (four digits, or empty for the public queue), `waiting_notices` — all also in the mod menu; `server_url` (operator-only: a battle server other than the e-amusement one) |
 | `player_perspective` | HALLWAY/DISTANT geometry tuning |
 | `s_marvelous` | S-Marvelous window in ms (`window_ms`, 1–16, default 12), judgement word art, and the S-Marvelous combo on DDR SELECTION skins with per-grade combo colours (`judgement_color`: `purple_shadow` / `all_purple`), receptor flash on an S-Marvelous hit (`receptor_flash`: `purple` = violet burst, default / `white` = identical to Marvelous) — all also editable in the mod menu. The stock Marvelous word's shimmer is always muted (the old `marvelous_shimmer` key is ignored) |
 | `shader_fixes` | Arrow anti-aliasing toggle (`anti_aliasing`, also editable in the mod menu, next launch). The scene-shader variants Background Dancers uses are synthesized whenever both mods are on; the lighting knobs live under `background_dancers` |
@@ -463,7 +475,7 @@ The modpack is a Rust hook DLL (`cdylib`) injected into the live game process. T
 **Building:**
 
 ```bash
-cargo check --target x86_64-pc-windows-msvc   # fast type check
+cargo xwin check --target x86_64-pc-windows-msvc   # fast type check
 cargo test                                     # host tests (pure layers)
 ./build.sh                                     # release builds via cargo-xwin: DLL, updater and prep tool (ONLY=dll|updater|prep for one)
 ./build_win7.sh                                # Windows 7-compatible builds: DLL, updater and prep tool (ONLY=dll|updater|prep for one)

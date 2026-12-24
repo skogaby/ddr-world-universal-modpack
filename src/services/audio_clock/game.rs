@@ -24,7 +24,7 @@ use super::SeqPub;
 use crate::core::signatures::SignatureStore;
 use crate::core::{hooks, memory};
 use crate::services::{game_audio, scene_manager, song_reset};
-use crate::types::scenes::scene;
+use crate::types::scenes::{is_play, scene};
 use crate::{log_info, log_warn};
 
 /// `input_state + 0x1268` — the cached frame tick `T` (attested by the
@@ -130,7 +130,7 @@ unsafe extern "C" fn tick_hook() {
 }
 
 fn is_play_scene(scene_id: i32) -> bool {
-    scene_id == scene::GAMEPLAY || scene_id == scene::ATTRACT_DEMO
+    is_play(scene_id) || scene_id == scene::ATTRACT_DEMO
 }
 
 /// Whether the current scene is one the clock arms in (the play scenes:

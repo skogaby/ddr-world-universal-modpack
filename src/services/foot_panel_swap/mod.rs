@@ -88,6 +88,7 @@ static CURRENT_MC: [AtomicI32; 2] = [AtomicI32::new(0), AtomicI32::new(0)];
 
 // ── Per-side controller state ──────────────────────────────────────────
 static PERFECT: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+static PERFECT_BLOCKED: AtomicBool = AtomicBool::new(false);
 static BOT_ARMED: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
 /// The armed [`BotFillFn`] per side (null = none).
 static BOT_FILL: [AtomicPtr<()>; 2] = [
@@ -361,6 +362,11 @@ pub fn set_perfect(side: usize, on: bool) {
     }
 }
 
+/// Hold autoplay back on both sides, whatever was requested (in battle).
+pub fn block_perfect(blocked: bool) {
+    PERFECT_BLOCKED.store(blocked, Ordering::Release);
+}
+
 /// Arm the bot controller on `side` with `fill` as its per-frame producer.
 /// Returns `false` when the service is unavailable or `side` is out of range.
 pub fn arm_bot(side: usize, fill: BotFillFn) -> bool {
@@ -397,6 +403,6 @@ pub fn controller(side: usize) -> Controller {
     }
     effective_controller(
         BOT_ARMED[side].load(Ordering::Acquire),
-        PERFECT[side].load(Ordering::Acquire),
+        PERFECT[side].load(Ordering::Acquire) && !PERFECT_BLOCKED.load(Ordering::Acquire),
     )
 }

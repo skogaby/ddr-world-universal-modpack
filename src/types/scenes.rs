@@ -55,6 +55,14 @@ fn scene_label(scene_id: i32) -> Option<&'static str> {
         35 => "THANK_YOU",
         41 => "START_TO_LANGUAGE_INTERSTITIAL",
         42 => "LANGUAGE_SELECT",
+        45 => "BATTLE_MATCHING",
+        47 | 49 => "BATTLE_SONG_SELECT",
+        51 => "BATTLE_STAGE_INDICATOR",
+        52 => "BATTLE_GAMEPLAY",
+        53 => "BATTLE_STAGE_RESULT",
+        54 => "BATTLE_RESULTS_DETAIL",
+        55 => "BATTLE_STAGE_WAIT",
+        56 => "BATTLE_FINAL_RESULTS",
         _ => return None,
     })
 }
@@ -76,6 +84,8 @@ pub mod scene {
     pub const WARNING_SPLASH: i32 = 7;
     pub const TITLE_SCREEN: i32 = 14;
     pub const ATTRACT_DEMO: i32 = 16;
+    pub const EAM_ENTRY: i32 = 19;
+    pub const MODE_SELECT: i32 = 20;
     /// The select-music `LoadingSequence` (kind 2, load mask 0x6000):
     /// `getNextID` → SONG_SELECT. Runs both after CAUTION and on every
     /// Wait→select hop of the play cycle. Quick Fail's skip-results path
@@ -126,12 +136,86 @@ pub mod scene {
     }
 }
 
+/// The battle chain: the scenes of a two-cabinet battle. Their classes differ
+/// from the normal chain's (`docs/in_shop_battle_system.md`).
+#[allow(dead_code)]
+pub mod battle {
+    /// Matching: looking for an opponent, then the entry screen.
+    pub const MATCHING: i32 = 45;
+    pub const SONG_SELECT: i32 = 47;
+    pub const SONG_SELECT_2: i32 = 49;
+    /// The loader before the stage.
+    pub const STAGE_INDICATOR: i32 = 51;
+    pub const GAMEPLAY: i32 = 52;
+    /// The loader after the stage.
+    pub const STAGE_RESULT: i32 = 53;
+    pub const RESULTS_DETAIL: i32 = 54;
+    pub const STAGE_WAIT: i32 = 55;
+    pub const FINAL_RESULTS: i32 = 56;
+    /// The last scene of the chain.
+    pub const LAST: i32 = 58;
+
+    pub fn is_battle(scene: i32) -> bool {
+        (MATCHING..=LAST).contains(&scene)
+    }
+}
+
+/// The normal chain's scene that a battle scene corresponds to; any other scene is
+/// itself. For mods that follow the whole song window.
+pub fn normal_equivalent(scene: i32) -> i32 {
+    match scene {
+        // The wheel, the wait for the opponent's pick, and the song's own screen.
+        47..=49 => scene::SONG_SELECT,
+        50 => scene::SONG_TO_STAGE_INTERSTITIAL,
+        battle::STAGE_INDICATOR => scene::STAGE_INDICATOR,
+        battle::GAMEPLAY => scene::GAMEPLAY,
+        battle::STAGE_RESULT => scene::STAGE_RESULT,
+        battle::RESULTS_DETAIL => scene::RESULTS_DETAIL,
+        battle::STAGE_WAIT => scene::STAGE_WAIT,
+        battle::FINAL_RESULTS => scene::FINAL_RESULTS,
+        _ => scene,
+    }
+}
+
+/// A song is being played, normally or in battle. For what is drawn during a
+/// song. What changes how it plays (training, song speed, quick restart, assist
+/// tick, ...) asks for `scene::GAMEPLAY`: in battle it must stay off.
+pub fn is_play(scene: i32) -> bool {
+    matches!(scene, scene::GAMEPLAY | battle::GAMEPLAY)
+}
+
+/// The song wheel, normally or in battle.
+pub fn is_song_select(scene: i32) -> bool {
+    matches!(scene, scene::SONG_SELECT | battle::SONG_SELECT)
+}
+
+/// The loader between a song and its results.
+pub fn is_stage_result(scene: i32) -> bool {
+    matches!(scene, scene::STAGE_RESULT | battle::STAGE_RESULT)
+}
+
+/// The results of one song.
+pub fn is_results(scene: i32) -> bool {
+    matches!(scene, scene::RESULTS_DETAIL | battle::RESULTS_DETAIL)
+}
+
 pub const ATTRACT_SCENE_MIN: i32 = 2;
 pub const ATTRACT_SCENE_MAX: i32 = 16;
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_battle_song_passes_the_same_window() {
+        let chain = [47, 48, 49, 50, 51, 52, 53, 54, 55];
+        assert_eq!(
+            chain.map(normal_equivalent),
+            [25, 25, 25, 26, 27, 28, 29, 30, 31]
+        );
+        assert_eq!(normal_equivalent(scene::GAMEPLAY), scene::GAMEPLAY);
+        assert_eq!(normal_equivalent(46), 46);
+    }
 
     #[test]
     fn stage_entry_fires_once_per_commit_on_both_layouts() {

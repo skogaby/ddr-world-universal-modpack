@@ -22,7 +22,7 @@
 use std::io::Write;
 use std::path::Path;
 
-use crate::services::custom_options;
+use crate::services::{custom_options, song_reset};
 use crate::{log_info, log_warn};
 
 use super::data_feed;
@@ -81,9 +81,7 @@ pub unsafe fn snapshot_song_identity(actor: *mut u8, player_side: usize) {
         return;
     }
 
-    // Basename std::string at DPS+0xA0 (standard MSVC layout).
-    let string_base = dps.add(0xA0);
-    let basename = read_msvc_string(string_base);
+    let basename = song_reset::basename_of(dps).unwrap_or_default();
 
     // Difficulty index at DPS+0x50 (u8: 0=beg, 1=bas, 2=dif, 3=exp, 4=cha).
     let difficulty = *(dps.add(0x50) as *const u8) as i32;
@@ -98,27 +96,6 @@ pub unsafe fn snapshot_song_identity(actor: *mut u8, player_side: usize) {
             rate: crate::services::song_rate::clock_patch::snapshot(),
         });
     }
-}
-
-/// Read an MSVC std::string from its base address.
-/// Layout: [+0x00] 16-byte inline buffer / heap ptr, [+0x10] size, [+0x18] capacity.
-/// If capacity >= 16, the first 8 bytes are a pointer to heap-allocated data.
-unsafe fn read_msvc_string(string_base: *const u8) -> String {
-    let size = *(string_base.add(0x10) as *const usize);
-    if size == 0 || size > 256 {
-        return String::new();
-    }
-    let cap = *(string_base.add(0x18) as *const usize);
-    let data_ptr = if cap >= 16 {
-        *(string_base as *const *const u8)
-    } else {
-        string_base
-    };
-    if data_ptr.is_null() {
-        return String::new();
-    }
-    let slice = std::slice::from_raw_parts(data_ptr, size.min(64));
-    String::from_utf8_lossy(slice).into_owned()
 }
 
 fn difficulty_name(idx: i32) -> &'static str {

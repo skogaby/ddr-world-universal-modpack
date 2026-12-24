@@ -108,8 +108,8 @@ pub fn live_movie_actor() -> Option<(*mut u8, i32)> {
     if sma_vt.is_null() || movie_vt.is_null() {
         return None;
     }
-    // `dps_step` answers only for a vtable-verified DancePlaySequence.
-    song_reset::dps_step()?;
+    // `play_step` answers only for a vtable-verified play sequence.
+    song_reset::play_step()?;
     let dps = song_reset::live_dps()? as *const u8;
     // SAFETY: the DPS is live (verified above, game thread); the tree links
     // are engine-maintained, and the one field read outside the Actor base

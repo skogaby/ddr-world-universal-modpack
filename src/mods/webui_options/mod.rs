@@ -111,7 +111,7 @@ pub mod profile_fields;
 use crate::mods::mod_trait::{Mod, ModContext};
 use crate::services::custom_options::{self, PersistMode, RegisterSpec, ScalarFormat};
 use crate::services::scene_manager;
-use crate::types::scenes::scene;
+use crate::types::scenes::is_song_select;
 use crate::{log_info, log_warn};
 use once_cell::sync::Lazy;
 use std::sync::Mutex;
@@ -358,7 +358,7 @@ impl Mod for WebUiOptionsMod {
         // every row the cache primed / the player chose: the game's load
         // can't bring those back, so the sync writes them into Customize.
         self.scene_cb_id = Some(scene_manager::on_scene_change(Box::new(|_old, new| {
-            if new == scene::SONG_SELECT {
+            if is_song_select(new) {
                 sync_registry_with_game(0);
                 sync_registry_with_game(1);
                 // Same sync for the workout-profile rows, against the

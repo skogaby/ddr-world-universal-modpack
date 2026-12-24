@@ -8,6 +8,7 @@
 //! flutter never skips the following screen.
 
 use crate::log_info;
+use crate::services::battle_net;
 use crate::services::input_manager;
 use crate::services::touch_input::{self, TouchEvent};
 
@@ -36,7 +37,9 @@ impl Controller for Advance {
     }
 
     fn accepts(&self, scene: i32, ctx: &FrameContext) -> bool {
+        // START would give the battle search up.
         gates::advance_accepts(scene, ctx.sides)
+            && battle_net::status() != battle_net::Status::Searching
     }
 
     fn on_event(&mut self, ev: &TouchEvent, ctx: &mut FrameContext, out: &mut ActuationQueue) {

@@ -10,6 +10,7 @@ use crate::log_info;
 use crate::services::{custom_options, input_manager, widget_renderer};
 use crate::types::buttons::*;
 
+use super::digit_entry::Key;
 use super::model::{self, Row, RowKind, RowSource, SelectorState, TabId};
 use super::render;
 use super::{chrome, chrome_loader, rows, tabs, MOD_MENU_STATE};
@@ -37,6 +38,10 @@ static REPEAT_THREAD_GEN: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn handle_exclusive_input(event: &InputEvent) -> bool {
     if event.event_type != InputEventType::Pressed {
+        return true;
+    }
+
+    if rows::digit_entry_key(entry_key(event.button)) {
         return true;
     }
 
@@ -80,6 +85,32 @@ pub(super) fn handle_exclusive_input(event: &InputEvent) -> bool {
     }
 
     true // consume all input while open
+}
+
+/// What a button means to a digit entry.
+fn entry_key(pressed: u32) -> Key {
+    const DIGITS: [u32; 10] = [
+        button::NUM_0,
+        button::NUM_1,
+        button::NUM_2,
+        button::NUM_3,
+        button::NUM_4,
+        button::NUM_5,
+        button::NUM_6,
+        button::NUM_7,
+        button::NUM_8,
+        button::NUM_9,
+    ];
+    if let Some(digit) = DIGITS.iter().position(|b| *b == pressed) {
+        return Key::Digit(digit as u8);
+    }
+    match pressed {
+        button::NUM_STAR => Key::Delete,
+        button::START => Key::Start,
+        button::MENU_LEFT => Key::Left,
+        button::MENU_UP | button::MENU_DOWN => Key::Leave,
+        _ => Key::Other,
+    }
 }
 
 /// Switch to the previous (`next = false`) or next tab, wrapping, with

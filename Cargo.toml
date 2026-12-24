@@ -40,6 +40,11 @@ texpresso = "2"
 md5 = "0.7"
 aho-corasick = "1"
 encoding_rs = "0.8"
+# Online battle's link (services/battle_net): WebSocket over rustls with
+# bundled webpki roots, as in the updater, so that Windows 7 can use it.
+tungstenite = { version = "0.28", default-features = false, features = ["handshake"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+webpki-roots = "1"
 # StepMania pack audio (core/audio): pure-Rust OGG/Vorbis, MP3 and WAV
 # decoding. No default features: no FLAC/MKV/ADPCM/metadata readers and no
 # SIMD (`opt-simd` would pull rustfft). `ogg` is the container the Vorbis

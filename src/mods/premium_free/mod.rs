@@ -63,6 +63,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicUsize, Ordering};
 
 use crate::core::memory;
 use crate::mods::mod_trait::{Mod, ModContext};
+use crate::services::battle_session;
 use crate::services::custom_options::{self, RegisterSpec};
 use crate::services::scene_manager;
 use crate::services::stage_records;
@@ -204,8 +205,11 @@ fn effective_freeze() -> bool {
 /// Re-resolve and apply the freeze. Called from every option change AND from
 /// every scene change (a side entering/leaving changes who governs, without
 /// any option edit).
+///
+/// Never in battle: song 2 would be saved over song 1, and the battle's own
+/// stage count is the game's.
 fn refresh_freeze() {
-    if effective_freeze() {
+    if effective_freeze() && !battle_session::in_battle() {
         apply_nop_patch();
     } else {
         restore_patch();

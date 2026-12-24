@@ -111,7 +111,7 @@ use crate::mods::mod_trait::{Mod, ModContext};
 use crate::services::custom_options::{self, RegisterSpec, ScalarFormat, ShowWhen};
 use crate::services::scene_manager;
 use crate::services::song_reset;
-use crate::types::scenes::scene;
+use crate::types::scenes::is_play;
 use crate::{log_info, log_warn};
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -239,11 +239,11 @@ impl Mod for PowerUserStatisticsMod {
 
         if scene_manager::is_available() {
             let id = scene_manager::on_scene_change(Box::new(|prev, next| {
-                if prev == scene::GAMEPLAY && next != scene::GAMEPLAY {
+                if is_play(prev) && !is_play(next) {
                     // Leaving gameplay normally (song end, quick fail) — flush CSV.
                     csv_export::flush();
                 }
-                if next == scene::GAMEPLAY {
+                if is_play(next) {
                     // Entering gameplay — either fresh start or quick restart.
                     // Reset buffers (discards incomplete attempt on restart).
                     let csv_p1 = custom_options::get_value(0, "step_data_export").unwrap_or(0) != 0;

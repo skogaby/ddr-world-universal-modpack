@@ -76,7 +76,7 @@ use crate::core::scanner::decode_rip_relative;
 use crate::mods::mod_trait::{Mod, ModContext};
 use crate::services::custom_options::{self, RegisterSpec, ScalarFormat};
 use crate::services::{cull_window, scene_manager};
-use crate::types::scenes::scene;
+use crate::types::scenes::is_play;
 use crate::{log_debug, log_info, log_warn};
 
 mod fill_hook;
@@ -344,7 +344,7 @@ fn register_rows() {
 /// per-side styles + the would-be cull bound. GAMEPLAY exit: reset the
 /// latch to identity, clear the registry, and log the capture stats.
 fn on_scene_change(prev: i32, next: i32) {
-    if next == scene::GAMEPLAY {
+    if is_play(next) {
         fill_hook::clear_registry(false);
         lane_hook::reset();
         if !is_enabled() {
@@ -364,7 +364,7 @@ fn on_scene_change(prev: i32, next: i32) {
             "{MOD_ID}: latch p1 s={s0:.2} op={o0:.2} | p2 s={s1:.2} op={o1:.2} | cull={:.0}",
             cull_window::cull_bound()
         );
-    } else if prev == scene::GAMEPLAY {
+    } else if is_play(prev) {
         fill_hook::set_in_gameplay(false);
         fill_hook::clear_registry(true);
         lane_hook::reset();

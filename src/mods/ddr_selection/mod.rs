@@ -16,7 +16,8 @@
 //! musicdb `<series>` to A3's DDR SELECTION folder buckets, DDR A's songs to the DDR A theme
 //! and A20 / A20 PLUS / A3's to A3's own UI (gold on the gold cabinet —
 //! `services::cabinet`). A refused mode (course, event
-//! chain) stays stock. At the song-select → play edge (25 → 26..=28, before the play
+//! chain) stays stock; in a two-cabinet battle the HUD follows the row, while the stage panel,
+//! READY! and the banners stay World's. At the song-select → play edge (25 → 26..=28, before the play
 //! sequence's `LayoutActor` exists) `arm` writes the era (0 for a theme) to `GameWork+0xA8`,
 //! which World's own sequence hands to the `LayoutActor` and whose three surviving
 //! `CMP [GameWork+0xA8],1` gates hide the song info and option icons on 1st-5th; the first
@@ -147,8 +148,8 @@ use std::sync::OnceLock;
 use crate::core::memory;
 use crate::core::signatures::DdrSelectionSites;
 use crate::mods::mod_trait::{Mod, ModContext};
-use crate::services::{scene_manager, selectmusic_highlight, stage_records};
-use crate::types::scenes::scene;
+use crate::services::{battle_session, scene_manager, selectmusic_highlight, stage_records};
+use crate::types::scenes::{normal_equivalent, scene};
 use crate::{log_info, log_warn};
 
 use policy::AdapterSet;
@@ -319,7 +320,7 @@ fn in_window(scene_id: i32) -> bool {
 }
 
 /// Why a song stays stock regardless of the trigger (design R5).
-fn mode_refusal() -> Option<&'static str> {
+fn mode_refusal(at: SongSource) -> Option<&'static str> {
     let course_off = stage_records::course_field_offset();
     if course_off == 0 {
         return Some("course field unavailable");
@@ -330,6 +331,11 @@ fn mode_refusal() -> Option<&'static str> {
     };
     if unsafe { memory::read_u64(gw.add(course_off)) } != 0 {
         return Some("course");
+    }
+    if battle_session::in_battle() {
+        // The battle's song screen has no wheel to read the song from, and its play
+        // sequence isn't the one that A3's stage panel hangs on.
+        return (at == SongSource::SongSelect).then_some("battle stage panel");
     }
     match stage_records::event_mode() {
         Some(1) | Some(2) => Some("event chain"),
@@ -458,7 +464,7 @@ fn resolve_song(at: SongSource) -> Song {
         gold_cabinet,
     };
     let r = trigger::resolve(&inputs);
-    let refusal = if r.skin != 0 { mode_refusal() } else { None };
+    let refusal = if r.skin != 0 { mode_refusal(at) } else { None };
     Song {
         r,
         mcode,
@@ -554,7 +560,9 @@ fn arm() {
     ARMED_SKIN.store(r.skin, Ordering::Release);
     // Usually already hosted by the song-select request; otherwise before
     // `SelectMusicTerminateSequence` requests the stage panel (scene 26).
-    panel::arm(r.skin, "the play edge");
+    if !battle_session::in_battle() {
+        panel::arm(r.skin, "the play edge");
+    }
     sound::code_se::sync();
     log_info!(
         "DDR SELECTION: armed skin {} ({}) source={} governing=P{} mcode={}{}",
@@ -605,6 +613,7 @@ fn disarm(reason: &str) {
 }
 
 fn on_scene_change(prev: i32, next: i32) {
+    let (prev, next) = (normal_equivalent(prev), normal_equivalent(next));
     panel::on_scene_change(next);
     banner::on_scene_change(next);
     // Legacy intro clips go first: leaving GAMEPLAY must destroy them while
